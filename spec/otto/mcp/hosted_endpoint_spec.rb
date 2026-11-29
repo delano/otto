@@ -114,6 +114,15 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         .to raise_error(ArgumentError, /must state scopes:/)
     end
 
+    it 'refuses an output schema of false or scopes of false, which state nothing it can check' do
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: false) }
+        .to raise_error(ArgumentError, /output_schema must be a Hash/)
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, scopes: false) }
+        .to raise_error(ArgumentError, /scopes must be a String or an Array/)
+      expect { otto.register_mcp_resource('docs/a', -> { 'a' }, description: 'A', scopes: false) }
+        .to raise_error(ArgumentError, /scopes must be a String or an Array/)
+    end
+
     it 'treats a nil output schema or nil scopes as not stated' do
       expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: nil) }
         .to raise_error(ArgumentError, /must state output_schema:/)

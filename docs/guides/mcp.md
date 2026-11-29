@@ -212,9 +212,9 @@ String that names a class method, such as `'AppMCP.create_user'`. It receives
 | Keyword | Required | Effect |
 | --- | --- | --- |
 | `description:` | yes | Shown to the client and the model. |
-| `input_schema:` | yes | JSON Schema for `arguments`. Its root `type` must be `object`. |
-| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value. On a hosted endpoint it must [describe every member](#closed-output-schemas). |
-| `scopes:` | on a hosted endpoint | Scopes a caller must have. See [scopes](#require-scopes-for-a-tool-or-resource). |
+| `input_schema:` | yes | JSON Schema for `arguments`, as a Hash. Its root `type` must be `object`. |
+| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value, as a Hash. On a hosted endpoint it must [describe every member](#closed-output-schemas). |
+| `scopes:` | on a hosted endpoint | Scopes a caller must have, as a String, an Array or a Set. See [scopes](#require-scopes-for-a-tool-or-resource). |
 | `title:` | no | Display name. |
 | `annotations:` | no | `title` (a String) and the hints `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (each `true` or `false`), passed to the client. |
 
@@ -686,8 +686,11 @@ otto.enable_mcp!(
 | No `MCP` or `TOOL` route lines | A route line has no place for schemas or scopes. Loading one raises `Otto::RouteDefinitionError`. Use `register_mcp_tool` and `register_mcp_resource`. |
 | Enabled before anything is registered | `enable_mcp!(hosted: true)` raises if a tool or resource is already registered, for example from a routes file loaded with `mcp_http: false`. |
 
-`output_schema: nil` and `scopes: nil` count as not stated. The registry of a
-hosted endpoint applies the same rules to anything handed to it directly.
+`output_schema: nil` and `scopes: nil` count as not stated. `output_schema:
+false` or `true`, and `scopes: false`, raise `ArgumentError` on every
+endpoint: a Boolean output schema would skip the check of every result. The
+registry of a hosted endpoint applies the same rules to anything handed to it
+directly.
 
 ### Closed output schemas
 

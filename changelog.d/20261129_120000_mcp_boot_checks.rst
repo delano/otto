@@ -22,6 +22,13 @@ Changed
   value. Read as a Ruby one, ``^op_[a-z0-9]+$`` admitted a value with a URL on
   the line after a valid identifier.
 
+- ``register_mcp_tool`` raises ``ArgumentError`` for an ``output_schema:`` or
+  ``input_schema:`` that is not a Hash, such as ``false``. ``output_schema:
+  false`` was accepted and advertised, and no result was checked against it.
+  ``scopes:`` that is not a String, an Array or a Set, such as ``false``,
+  raises ``ArgumentError`` on a tool or a resource, where it was read as no
+  scopes.
+
 - ``annotations:`` on ``register_mcp_tool`` accepts only ``title`` (a String)
   and ``readOnlyHint``, ``destructiveHint``, ``idempotentHint`` and
   ``openWorldHint`` (each ``true`` or ``false``). Any other key or type, or a

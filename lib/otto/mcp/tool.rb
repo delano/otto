@@ -51,11 +51,16 @@ class Otto
         allocate.tap { |tool| tool.send(:initialize_undeclared, name, description, input_schema, handler) }
       end
 
-      # @param scopes [Object] value given as +scopes:+
+      # @param scopes [String, Array<String>, Set<String>] value given as
+      #   +scopes:+
       # @param label [String] names the owner in the error message
       # @return [Array<String>] frozen, without duplicates
-      # @raise [ArgumentError] unless every entry is an OAuth scope token
+      # @raise [ArgumentError] unless it is a String, an Array or a Set of
+      #   OAuth scope tokens
       def self.normalize_scopes(scopes, label)
+        listed = scopes.is_a?(String) || scopes.is_a?(Array) || scopes.is_a?(Set)
+        raise ArgumentError, "#{label} scopes must be a String or an Array of OAuth scope tokens, got #{scopes.class}" unless listed
+
         list    = scopes.is_a?(String) ? [scopes] : scopes.to_a
         invalid = list.reject { |scope| scope.is_a?(String) && scope.match?(SCOPE) }.map(&:inspect)
         raise ArgumentError, "#{label} scopes must be OAuth scope tokens, got #{invalid.join(', ')}" unless invalid.empty?
@@ -89,12 +94,12 @@ class Otto
         @title       = title&.to_s&.freeze
         @description = text!(description, "MCP tool #{name} description")
         @handler     = handler!(handler)
-        @scopes      = self.class.normalize_scopes(scopes || [], "MCP tool #{name}")
+        @scopes      = self.class.normalize_scopes(scopes.nil? ? [] : scopes, "MCP tool #{name}")
         @annotations = annotations.nil? ? nil : annotations!(annotations)
 
         Validator.ensure_available!
         @input_schema  = Schema.input(input_schema, "MCP tool #{name} input_schema")
-        @output_schema = output_schema && Schema.output(output_schema, "MCP tool #{name} output_schema")
+        @output_schema = output_schema.nil? ? nil : Schema.output(output_schema, "MCP tool #{name} output_schema")
         @input_check   = Schema.compile(@input_schema, "MCP tool #{name} input_schema")
         @output_check  = @output_schema && Schema.compile(@output_schema, "MCP tool #{name} output_schema")
         freeze

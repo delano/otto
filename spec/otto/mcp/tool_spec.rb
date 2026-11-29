@@ -308,6 +308,10 @@ RSpec.describe Otto::MCP::Tool do
       'a scope with a space' => [{ scopes: ['handoff read'] }, /scopes must be OAuth scope tokens/],
       'a scope with a quote' => [{ scopes: ['hand"off'] }, /scopes must be OAuth scope tokens/],
       'a non-String scope' => [{ scopes: [:admin] }, /scopes must be OAuth scope tokens/],
+      'scopes of false' => [{ scopes: false }, /scopes must be a String or an Array of OAuth scope tokens, got FalseClass/],
+      'an input schema of false' => [{ input_schema: false }, /input_schema must be a Hash/],
+      'an output schema of false, which would skip every check' => [{ output_schema: false }, /output_schema must be a Hash/],
+      'an output schema of true' => [{ output_schema: true }, /output_schema must be a Hash/],
     }.each do |label, (overrides, message)|
       it "refuses #{label}" do
         expect { tool(**overrides) }.to raise_error(ArgumentError, message)

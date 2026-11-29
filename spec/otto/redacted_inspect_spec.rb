@@ -235,6 +235,108 @@ RSpec.describe 'Secrets in #inspect output' do
     end
   end
 
+  # The rate limit counter and the audit callable are the application's own
+  # objects, and the caller limiter keeps an HMAC key derived from
+  # request_state_secret.
+  describe 'Otto with an MCP rate limit counter and audit callable' do
+    let(:keeper_class) do
+      Class.new do
+        def initialize(password)
+          @password = password
+        end
+
+        def call(*) = 1
+      end
+    end
+    let(:state_secret) { 'mcp-state-secret-0123456789abcdef0123456789' }
+    let(:digest_key)   { Otto::MCP::CallerLimiter.digest_key(state_secret) }
+    let(:sentinels)    { %w[counter-password-0123456789 audit-password-0123456789] }
+
+    def endpoint_options(prefix)
+      {
+           protocol_versions: '2026-07-28',
+               authenticator: ->(_token, _env) {},
+          rate_limit_counter: keeper_class.new(sentinels[0]),
+                       audit: keeper_class.new(sentinels[1]),
+        request_state_secret: state_secret,
+      }.transform_keys { |key| :"#{prefix}#{key}" }
+    end
+
+    def secret_free?(text)
+      sentinels.none? { |sentinel| text.include?(sentinel) } &&
+        !text.include?(digest_key.inspect[1..-2]) && !text.b.include?(digest_key.b)
+    end
+
+    def shown(otto)
+      settings = otto.mcp_server.protocol.settings
+      [otto, otto.option, otto.mcp_server, otto.security_config, settings, settings.caller_limiter]
+        .flat_map { |object| [object.inspect, object.pretty_inspect] }
+    end
+
+    {
+      'Otto.new with Symbol keys' => lambda { |spec|
+        Otto.new(nil, mcp_http: true, mcp_rate_limiting: false, **spec.endpoint_options('mcp_'))
+      },
+      'Otto.new with String keys' => lambda { |spec|
+        Otto.new(nil, { 'mcp_http' => true, 'mcp_rate_limiting' => false }
+          .merge(spec.endpoint_options('mcp_').transform_keys(&:to_s)))
+      },
+      'enable_mcp! with the bare spelling' => lambda { |spec|
+        Otto.new.tap { |app| app.enable_mcp!(enable_rate_limiting: false, **spec.endpoint_options('')) }
+      },
+      'enable_mcp! with the mcp_ spelling' => lambda { |spec|
+        Otto.new.tap { |app| app.enable_mcp!(mcp_rate_limiting: false, **spec.endpoint_options('mcp_')) }
+      },
+    }.each do |entry_point, build|
+      context "when enabled with #{entry_point}" do
+        let(:otto) { build.call(self) }
+
+        it 'keeps the callables and the HMAC key out of #inspect and pp' do
+          expect(otto.mcp_server.protocol.settings.caller_limiter).to be_a(Otto::MCP::CallerLimiter)
+          expect(shown(otto)).to all(satisfy { |text| secret_free?(text) })
+        end
+
+        it 'keeps them out of the message of a FrozenError once the configuration is frozen' do
+          otto.freeze_configuration!
+          protocol = otto.mcp_server.protocol
+          messages = [
+            frozen_error_message { otto.option[:x] = 1 },
+            frozen_error_message { otto.security_config.instance_variable_set(:@x, 1) },
+            frozen_error_message { protocol.instance_variable_set(:@x, 1) },
+            frozen_error_message { protocol.settings.instance_variable_set(:@x, 1) },
+          ]
+
+          expect(messages).to all(satisfy { |text| secret_free?(text) })
+        end
+      end
+    end
+
+    it 'shows the counter, the HMAC key and the audit callable as redacted' do
+      otto     = Otto.new.tap { |app| app.enable_mcp!(enable_rate_limiting: false, **endpoint_options('')) }
+      settings = otto.mcp_server.protocol.settings
+
+      expect(settings.caller_limiter.inspect).to include('@counter=[REDACTED]', '@digest_key=[REDACTED]')
+      expect(settings.inspect).to include('audit=[REDACTED]')
+      expect(settings.pretty_inspect).to include('audit=[REDACTED]')
+      expect(otto.option.inspect).not_to include('[REDACTED]')
+    end
+
+    it 'shows settings without an audit callable or a limiter as nil' do
+      expect(Otto::MCP::Settings.default.inspect).to include('caller_limiter=nil', 'audit=nil')
+      expect(Otto::MCP::Settings.default.pretty_inspect).to include('audit=nil')
+    end
+
+    it 'redacts both spellings of each callable in the option Hash' do
+      options = Otto::Core::OptionHash.build(
+        rate_limit_counter: keeper_class.new(sentinels[0]), 'mcp_rate_limit_counter' => keeper_class.new(sentinels[0]),
+        audit: keeper_class.new(sentinels[1]), 'mcp_audit' => keeper_class.new(sentinels[1])
+      )
+
+      expect(secret_free?(options.inspect)).to be(true)
+      expect(secret_free?(options.pretty_inspect)).to be(true)
+    end
+  end
+
   describe 'pretty_inspect (pp)' do
     it 'redacts the option Hash, including a plain token value assigned after construction' do
       otto = Otto.new(nil, mcp_auth_tokens: [mcp_token])

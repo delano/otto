@@ -6,6 +6,7 @@ require 'digest'
 require 'json'
 require 'openssl'
 
+require_relative '../core/redacted_inspect'
 require_relative 'auth/token'
 require_relative 'endpoint'
 require_relative 'error_response'
@@ -35,7 +36,12 @@ class Otto
     # never reads a count separately from incrementing it. A counter that
     # raises or returns anything but an Integer fails the request with 503:
     # the limits are never skipped because the store cannot be reached.
+    #
+    # #inspect shows the counter and the HMAC key as [REDACTED]: the
+    # counter's own #inspect can print the store's address or password.
     class CallerLimiter
+      include Otto::Core::RedactedInspect
+
       # Length of one counting period, in seconds.
       PERIOD = 60
 
@@ -187,6 +193,14 @@ class Otto
       end
 
       private
+
+      # The instance variables #inspect leaves out.
+      REDACTED_IVARS = %i[@counter @digest_key].freeze
+      private_constant :REDACTED_IVARS
+
+      def redacted_inspect_value(ivar, value)
+        REDACTED_IVARS.include?(ivar) ? redacted_placeholder(value) : super
+      end
 
       # Limits are counted in the order given, and counting stops at the
       # first one exceeded. A caller with no tenant is not counted under a

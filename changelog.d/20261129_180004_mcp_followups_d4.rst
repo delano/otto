@@ -28,9 +28,12 @@ Changed
   arguments are still a tool result, and no handler runs under either.
 
 - Under ``2024-11-05``, a request whose ``id`` is not a String or an Integer,
-  ``null`` included, gets ``400`` and ``-32600`` with a null ``id``, as the
-  ``2026-07-28`` handler already answers. A null ``id`` was accepted, and a
-  Boolean or a Float was returned as it was.
+  ``null`` included, gets ``400`` and ``-32600`` with a null ``id``. The
+  ``2026-07-28`` handler already refused such a request, with no ``id`` in
+  the error. A null ``id`` was accepted, and a Boolean or a Float was
+  returned as it was. Both revisions say "Requests **MUST** include a string
+  or integer ID." (``2024-11-05/basic/messages.mdx`` line 26,
+  ``2026-07-28/basic/index.mdx`` line 46).
 
 Fixed
 -----

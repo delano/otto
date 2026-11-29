@@ -487,6 +487,126 @@ RSpec.describe Otto::MCP::Tool do
     end
   end
 
+  # json_schemer reads the target of a reference as a schema wherever it is,
+  # and so does a client that follows the reference.
+  describe 'a value that a reference points into' do
+    def undeclared(schema)
+      described_class.undeclared('positional', 'd', schema, 'TestMCPTool.echo')
+    end
+
+    def annotated_under(reference)
+      { type: 'object', properties: { region: { '$ref' => reference } },
+        'x-shared' => { 'r' => { type: 'string', 'x-mcp-header' => 'Region' }, 'a/b' => { 'x-mcp-header' => 'Slash' } } }
+    end
+
+    ['#/x-shared/r', '#/x-shared/a~1b'].each do |reference|
+      it "is checked for x-mcp-header when a $ref to #{reference} reaches it, in a declared and a positional tool" do
+        expect { tool(input_schema: annotated_under(reference)) }
+          .to raise_error(ArgumentError, /input_schema uses x-mcp-header, which Otto does not support/)
+        expect { undeclared(annotated_under(reference)) }
+          .to raise_error(ArgumentError, /input_schema uses x-mcp-header, which Otto does not support/)
+      end
+    end
+
+    it 'is checked at the end of a chain of references' do
+      schema = { type: 'object', properties: { region: { '$ref' => '#/x-a' } },
+                 'x-a' => { '$ref' => '#/x-b' }, 'x-b' => { type: 'string', 'x-mcp-header' => 'Region' } }
+
+      expect { tool(input_schema: schema) }.to raise_error(ArgumentError, /x-mcp-header/)
+      expect { undeclared(schema) }.to raise_error(ArgumentError, /x-mcp-header/)
+    end
+
+    # The pointer inside the embedded resource names that resource's own
+    # x-shared, as json_schemer resolves it.
+    it 'is found in the schema resource the reference is in' do
+      inner_annotated = { 'r' => { type: 'string', 'x-mcp-header' => 'Region' } }
+      inner_plain     = { 'r' => { type: 'string' } }
+      build = lambda do |root_shared, inner_shared|
+        { type: 'object', 'x-shared' => root_shared,
+          properties: { item: { '$id' => 'https://schemas.example/item.json', type: 'object',
+                                properties: { region: { '$ref' => '#/x-shared/r' } }, 'x-shared' => inner_shared } } }
+      end
+
+      expect { tool(input_schema: build.call(inner_plain, inner_annotated)) }.to raise_error(ArgumentError, /x-mcp-header/)
+      expect { undeclared(build.call(inner_plain, inner_annotated)) }.to raise_error(ArgumentError, /x-mcp-header/)
+      expect { tool(input_schema: build.call(inner_annotated, inner_plain)) }.not_to raise_error
+      expect { undeclared(build.call(inner_annotated, inner_plain)) }.not_to raise_error
+    end
+
+    it 'is left alone when no reference reaches it' do
+      schema = { type: 'object', properties: { region: { type: 'string' } }, 'x-shared' => { 'r' => { 'x-mcp-header' => 'Region' } } }
+
+      expect { tool(input_schema: schema) }.not_to raise_error
+      expect { undeclared(schema) }.not_to raise_error
+    end
+  end
+
+  describe 'a $dynamicRef' do
+    def holding(reference)
+      { type: 'object', properties: { a: { '$dynamicRef' => reference } }, '$defs' => { 'd' => { type: 'string' } } }
+    end
+
+    it 'is resolved at registration, so one to nothing fails it' do
+      expect { tool(input_schema: holding('#/$defs/missing')) }
+        .to raise_error(ArgumentError, /input_schema cannot be used: InvalidRefPointer/)
+    end
+
+    it 'fails the registration when it names a network address, which is never fetched' do
+      expect { tool(input_schema: holding('https://schemas.example/a.json')) }
+        .to raise_error(ArgumentError, /input_schema has a \$dynamicRef to a network address, which Otto does not fetch/)
+    end
+
+    it 'checks arguments against the schema it names' do
+      dynamic = tool(input_schema: holding('#/$defs/d'))
+
+      expect(dynamic.input_violations({ 'a' => 'x' })).to be_empty
+      expect(dynamic.input_violations({ 'a' => 1 })).not_to be_empty
+    end
+
+    it 'is resolved as the $recursiveRef of 2019-09 is' do
+      draft201909 = 'https://json-schema.org/draft/2019-09/schema'
+      recursive   = lambda do |reference|
+        { '$schema' => draft201909, type: 'object', properties: { a: { '$recursiveRef' => reference } } }
+      end
+
+      expect { tool(input_schema: recursive.call('#/missing')) }
+        .to raise_error(ArgumentError, /input_schema cannot be used: InvalidRefPointer/)
+      expect { tool(input_schema: recursive.call('https://schemas.example/a.json')) }
+        .to raise_error(ArgumentError, /input_schema has a \$recursiveRef to a network address/)
+      expect(tool(input_schema: recursive.call('#')).input_violations({ 'a' => { 'a' => {} } })).to be_empty
+    end
+  end
+
+  describe 'a $ref at the root in a dialect before 2019-09' do
+    let(:draft7) { 'http://json-schema.org/draft-07/schema#' }
+    let(:shared) { { 'a' => { type: 'object', properties: { x: { type: 'string' } } } } }
+
+    it 'fails the registration of an input or an output schema, since the keywords beside it are ignored' do
+      schema = { '$schema' => draft7, type: 'object', '$ref' => '#/definitions/a', definitions: shared }
+
+      expect { tool(input_schema: schema) }.to raise_error(
+        ArgumentError, 'MCP tool get_delivery_status input_schema has $ref at its root, and its $schema ignores ' \
+                       'the keywords beside a $ref there. Move the $ref into allOf, or use 2020-12'
+      )
+      expect { tool(output_schema: schema) }.to raise_error(ArgumentError, /output_schema has \$ref at its root/)
+    end
+
+    it 'is accepted inside allOf, where the root is closed' do
+      schema = { '$schema' => draft7, type: 'object', allOf: [{ '$ref' => '#/definitions/a' }],
+                 properties: { x: {} }, definitions: shared }
+
+      expect(tool(input_schema: schema).input_violations({ 'x' => 'a' })).to be_empty
+      expect(tool(input_schema: schema).input_violations({ 'x' => 'a', 'extra' => 1 })).not_to be_empty
+    end
+
+    it 'is still accepted in 2020-12, where the keywords beside it apply' do
+      schema = { type: 'object', '$ref' => '#/$defs/a', '$defs' => shared }
+
+      expect(tool(input_schema: schema).input_violations({ 'x' => 'a' })).to be_empty
+      expect(tool(input_schema: schema).input_violations({ 'x' => 'a', 'extra' => 1 })).not_to be_empty
+    end
+  end
+
   describe '.undeclared' do
     subject(:legacy) { described_class.undeclared('anything goes/here', 'Tool: x', schema, 'TestMCPTool.echo') }
 

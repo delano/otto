@@ -225,9 +225,12 @@ String that names a class method, such as `'AppMCP.create_user'`. It receives
 
 A tool name is 1 to 128 letters, digits, underscores, hyphens and dots, and a
 name can be registered once. A definition that Otto cannot enforce raises
-`ArgumentError` at registration: an invalid JSON Schema, a `$ref` that does
-not resolve inside the schema, a `$ref` to a network address, or an
-`x-mcp-header` annotation. Otto does not fetch remote schemas and does not
+`ArgumentError` at registration: an invalid JSON Schema, a `$ref`,
+`$dynamicRef` or `$recursiveRef` that does not resolve inside the schema or
+names a network address, an `x-mcp-header` annotation, or a `$ref` at the
+root in a `$schema` dialect older than 2019-09, which ignores the keywords
+beside it there, so the root could not be closed. Put such a `$ref` in
+`allOf`. Otto does not fetch remote schemas and does not
 implement the `Mcp-Param-*` request headers. Otto compiles and checks tool
 schemas with json_schemer options of its own, so nothing set with
 `JSONSchemer.configure`, such as a `ref_resolver`, a default `meta_schema` or
@@ -243,7 +246,11 @@ the schema resource it is in. A subschema with an `$id` begins a resource, so
 `'$ref' => '#/$defs/date'` inside it names that subschema's own `$defs`.
 Registration reads only the keywords whose values are subschemas. The value
 of `const`, `enum`, `default`, `examples` or an unknown keyword is data, and
-a `$ref`, `$id`, `$anchor` or `x-mcp-header` key in it is not checked. A
+a `$ref`, `$id`, `$anchor` or `x-mcp-header` key in it is not checked,
+unless a reference points into it. json_schemer then reads the target as a
+subschema, and so does a client, so an `x-mcp-header` in a target such as
+`'$ref' => '#/x-shared/region'` is refused. A positional registration
+follows references that are JSON Pointer fragments for this check. A
 hosted endpoint still refuses an `$id` below the root of an output schema
 (see [Closed output schemas](#closed-output-schemas)).
 

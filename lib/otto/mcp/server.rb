@@ -97,6 +97,9 @@ class Otto
         end
 
         options = self.class.normalize_options(options)
+        # The served revisions are resolved once, so the caller limiter and the
+        # protocol settings agree on them.
+        options[:protocol_versions] ||= Settings.default.protocol_versions
 
         Validator.ensure_available! if options[:enable_validation]
         Otto::Security::RateLimiting.ensure_available! if options[:enable_rate_limiting]
@@ -121,10 +124,14 @@ class Otto
         @protected_resource_metadata = build_protected_resource_metadata(options)
         @protocol.configure(build_settings(options, caller_limiter))
 
-        # An endpoint that serves 2026-07-28 checks Origin, as that revision
-        # requires. One that serves only 2024-11-05 checks it when
-        # allowed_origins is set, and otherwise behaves as it always has.
-        @allowed_origins = options.fetch(:allowed_origins, []) if @protocol.settings.modern? || options.key?(:allowed_origins)
+        # Every endpoint checks Origin, whichever revisions it serves, with an
+        # empty default list. For Streamable HTTP, 2026-07-28 says "Servers
+        # **MUST** validate the `Origin` header on all incoming connections to
+        # prevent DNS rebinding attacks."
+        # (basic/transports/streamable-http.mdx:58-59). 2024-11-05 has the same
+        # sentence only for HTTP with SSE (basic/transports.mdx:53-55), which
+        # this endpoint is not, so the check there is Otto's own rule.
+        @allowed_origins = options.fetch(:allowed_origins, [])
 
         apply_rate_limits(options)
 
@@ -194,7 +201,7 @@ class Otto
       def configure_middleware(_options)
         # Target EXECUTION order (outermost first, i.e. what a request meets in
         # turn), security-optimal:
-        #   1. Origin check:   one header, when the endpoint validates Origin
+        #   1. Origin check:   one header
         #   2. Body limit:     read no more than max_body_bytes
         #   3. Rate limiting:  configures Rack::Attack, which runs before Otto
         #   4. Authentication: reject anonymous callers before parsing bodies
@@ -257,10 +264,9 @@ class Otto
         end
 
         # Pinned outside the body limit: the Origin check.
-        if @allowed_origins
-          middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins, position: :outermost)
-          Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
-        end
+        middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins,
+          omit_null_id: !@protocol.settings.legacy?, position: :outermost)
+        Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
 
         # Outside authentication: rate limiting.
         if @enable_rate_limiting
@@ -351,8 +357,8 @@ class Otto
       end
 
       def build_settings(options, caller_limiter)
-        defaults = Settings.legacy
-        versions = options.fetch(:protocol_versions, defaults.protocol_versions)
+        defaults = Settings.default
+        versions = options[:protocol_versions]
 
         Settings.new(
           protocol_versions: versions,

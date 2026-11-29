@@ -33,10 +33,13 @@ class Otto
       # @param app [#call]
       # @param endpoint [String] the MCP endpoint path
       # @param allowed_origins [Array<String>] normalized origins
-      def initialize(app, endpoint, allowed_origins = [])
-        @app      = app
-        @endpoint = endpoint
-        @allowed  = allowed_origins.to_set.freeze
+      # @param omit_null_id [Boolean] true when the endpoint serves no
+      #   revision with a null id
+      def initialize(app, endpoint, allowed_origins = [], omit_null_id: false)
+        @app          = app
+        @endpoint     = endpoint
+        @allowed      = allowed_origins.to_set.freeze
+        @omit_null_id = omit_null_id
       end
 
       def call(env)
@@ -46,8 +49,12 @@ class Otto
         return @app.call(env) if origin.nil? || @allowed.include?(self.class.normalize(origin))
 
         Otto.structured_log(:warn, 'MCP request origin rejected', Otto::LoggingHelpers.request_context(env))
+        # The body has not been read, so the id is unknown. An endpoint that
+        # serves no revision with a null id leaves the member out, as the body
+        # limit and the static-token 401 do.
         error = { code: Otto::MCP::FORBIDDEN, message: 'Forbidden', data: 'Origin not allowed' }
-        [403, { 'content-type' => 'application/json' }, [JSON.generate({ jsonrpc: '2.0', error: error })]]
+        body  = @omit_null_id ? { jsonrpc: '2.0', error: error } : { jsonrpc: '2.0', id: nil, error: error }
+        [403, { 'content-type' => 'application/json' }, [JSON.generate(body)]]
       end
     end
   end

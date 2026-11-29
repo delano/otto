@@ -5,7 +5,11 @@
 require_relative '../../spec_helper'
 
 RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
-  subject(:protocol) { described_class.new(otto) }
+  # These examples test the 2024-11-05 handler, so the protocol and the
+  # mounted endpoint serve that revision only.
+  subject(:protocol) { described_class.new(otto, legacy_settings) }
+
+  let(:legacy_settings) { Otto::MCP::Settings.default.with(protocol_versions: Otto::MCP::LEGACY_PROTOCOL_VERSIONS) }
 
   let(:otto) { create_minimal_otto }
   let(:schema) { { type: 'object', properties: {}, required: [] } }
@@ -167,11 +171,12 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
       expect(body.dig('error', 'code')).to eq(-32_602)
     end
 
-    it 'returns -32001/404 for an unknown uri' do
+    # 2024-11-05/server/resources.mdx:337: "Resource not found: `-32002`"
+    it 'returns -32002/404 for an unknown uri' do
       status, _headers, body = call(rpc('resources/read', { 'uri' => 'docs/missing' }))
 
       expect(status).to eq(404)
-      expect(body.dig('error', 'code')).to eq(-32_001)
+      expect(body.dig('error', 'code')).to eq(-32_002)
     end
 
     it 'returns -32603/500 with a redacted message when the handler raises' do
@@ -222,11 +227,13 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
       expect(body.dig('error', 'code')).to eq(-32_602)
     end
 
-    it 'returns -32002/404 for an unregistered tool' do
+    # The example protocol error for an unknown tool in
+    # 2024-11-05/server/tools.mdx has the code -32602.
+    it 'returns -32602/400 for an unregistered tool' do
       status, _headers, body = call(rpc('tools/call', { 'name' => 'nope' }))
 
-      expect(status).to eq(404)
-      expect(body.dig('error', 'code')).to eq(-32_002)
+      expect(status).to eq(400)
+      expect(body.dig('error', 'code')).to eq(-32_602)
       expect(body.dig('error', 'data')).to eq('Tool not found: nope')
     end
 
@@ -263,7 +270,6 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
       -32_600 => 400,
       -32_601 => 400,
       -32_602 => 400,
-      -32_001 => 404,
       -32_002 => 404,
       -32_603 => 500,
       -32_050 => 500, # unmapped server-error range
@@ -281,7 +287,7 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
     include Rack::Test::Methods
 
     let(:app) do
-      otto.enable_mcp!(enable_validation: false, enable_rate_limiting: false)
+      otto.enable_mcp!(protocol_versions: '2024-11-05', enable_validation: false, enable_rate_limiting: false)
       otto.mcp_server.protocol.registry.register_tool('echo', 'Echo tool', schema, 'TestMCPTool.echo')
       otto
     end
@@ -295,12 +301,12 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
         .to eq([{ 'type' => 'text', 'text' => 'echo:wired' }])
     end
 
-    it 'propagates the 404 status for an unknown tool' do
+    it 'propagates the 400 status for an unknown tool' do
       post '/_mcp', JSON.generate(rpc('tools/call', { 'name' => 'nope' })),
            'CONTENT_TYPE' => 'application/json'
 
-      expect(last_response.status).to eq(404)
-      expect(JSON.parse(last_response.body).dig('error', 'code')).to eq(-32_002)
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body).dig('error', 'code')).to eq(-32_602)
     end
   end
 end

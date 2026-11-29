@@ -151,8 +151,14 @@ RSpec.describe Otto::MCP::Registration do
     end
   end
 
-  # The same checks, end to end through the endpoint: what a client sees.
+  # The same checks, end to end through the endpoint: what a 2024-11-05
+  # client sees.
   describe 'a declared tool called through the endpoint' do
+    let(:otto) do
+      create_minimal_otto.tap do |app|
+        app.enable_mcp!(protocol_versions: '2024-11-05', allow_unauthenticated: true, enable_rate_limiting: false)
+      end
+    end
     let(:log) { StringIO.new }
     let(:status_schema) do
       { type: 'object', properties: { state: { type: 'string' } }, required: ['state'], additionalProperties: false }

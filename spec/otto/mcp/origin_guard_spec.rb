@@ -43,11 +43,18 @@ RSpec.describe Otto::MCP::OriginGuard do
       expect(status).to eq(403)
       expect(headers['content-type']).to eq('application/json')
       expect(JSON.parse(body.first)).to eq(
-        'jsonrpc' => '2.0',
+        'jsonrpc' => '2.0', 'id' => nil,
         'error' => { 'code' => 403, 'message' => 'Forbidden', 'data' => 'Origin not allowed' }
       )
       expect(reached).to be_empty
     end
+  end
+
+  it 'leaves the id out when the endpoint serves no revision with a null id' do
+    modern = described_class.new(app, '/mcp', [], omit_null_id: true)
+    env    = Rack::MockRequest.env_for('/mcp', method: 'POST', 'HTTP_ORIGIN' => 'https://evil.example')
+
+    expect(JSON.parse(modern.call(env)[2].first)).not_to have_key('id')
   end
 
   it 'refuses an origin that equals the Host header, as a rebound page would send' do

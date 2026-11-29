@@ -6,6 +6,7 @@ require 'json'
 
 require_relative '../security/rate_limiting'
 require_relative 'endpoint'
+require_relative 'errors'
 require_relative 'json_body'
 
 class Otto
@@ -206,8 +207,9 @@ class Otto
         false
       end
 
-      # JSON-RPC formatted 429 for MCP requests; the general Otto response
-      # (route response_type, then Accept header) for everything else.
+      # JSON-RPC formatted 429 for MCP requests, with the code
+      # Otto::MCP::TOO_MANY_REQUESTS; the general Otto response (route
+      # response_type, then Accept header) for everything else.
       def self.throttled_response(request)
         return super unless mcp_request?(request)
 
@@ -218,7 +220,7 @@ class Otto
           jsonrpc: '2.0',
           id: nil,
           error: {
-            code: -32_000,
+            code: Otto::MCP::TOO_MANY_REQUESTS,
             message: 'Rate limit exceeded',
             data: {
               retry_after: headers['retry-after'].to_i,

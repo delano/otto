@@ -11,9 +11,8 @@ class Otto
     # is where MCP 2026-07-28 asks for new codes to be allocated, and mirror
     # the HTTP status of the response they travel in. Clients act on the HTTP
     # status and the WWW-Authenticate header; the code is for diagnostics.
-    #
-    # A static-token endpoint's 401 and the IP rate limiter's 429 predate these
-    # and keep -32000.
+    # Every 401, 413, 429 and 503 that Otto::MCP builds uses them, under both
+    # revisions.
     UNAUTHORIZED        = 401
     FORBIDDEN           = 403
     CONTENT_TOO_LARGE   = 413
@@ -22,8 +21,9 @@ class Otto
 
     # Raised by {Otto::MCP::Registry#call_tool} when the requested tool name is
     # not registered. Distinct from a tool that exists but fails during
-    # execution: the former is a named-entity lookup failure (JSON-RPC -32002,
-    # HTTP 404), the latter an execution fault (-32603, HTTP 500).
+    # execution: the former is a named-entity lookup failure (JSON-RPC -32602,
+    # HTTP 400, under both revisions), the latter an execution fault (-32603,
+    # HTTP 500).
     class ToolNotFoundError < Otto::NotFoundError; end
 
     # Raised by a tool handler to report a failure the caller can act on.

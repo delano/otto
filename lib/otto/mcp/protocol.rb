@@ -19,30 +19,36 @@ class Otto
     #
     # == JSON-RPC error code to HTTP status mapping
     #
-    #   Code     Meaning                 HTTP
-    #   -32700   Parse error             400
-    #   -32600   Invalid Request         400
-    #   -32601   Method not found        400
-    #   -32602   Invalid params          400
-    #   -32001   Resource not found      404
-    #   -32002   Tool not found          404
-    #   -32603   Internal error          500
-    #   -32099..-32000  server errors    500
-    #   429      Caller rate limit       429
+    #   Code     Meaning                       HTTP
+    #   -32700   Parse error                   400
+    #   -32600   Invalid Request               400
+    #   -32601   Method not found              400
+    #   -32602   Invalid params, unknown tool  400
+    #   -32002   Resource not found            404
+    #   -32603   Internal error                500
+    #   -32099..-32000  server errors          500
+    #   429      Caller rate limit             429
     #
     # Protocol-level faults (a malformed or unsupported payload against a valid
     # endpoint) are 400, including method-not-found: 404 there would conflate a
     # bad payload with "no such route", which the MCP endpoint handler already
     # returns when MCP is disabled. 404 is reserved for a well-formed request
-    # naming an entity that is not registered, and 500 for handler execution
+    # naming a resource that is not registered, and 500 for handler execution
     # faults. Handler exception messages are logged, never returned: -32603
     # responses carry a fixed message.
+    #
+    # The codes for an unknown resource and an unknown tool are the ones the
+    # 2024-11-05 text gives. server/resources.mdx:337 lists "Resource not
+    # found: `-32002`". server/tools.mdx:231-232 lists "Unknown tools" under
+    # "**Protocol Errors**: Standard JSON-RPC errors for issues like:", and
+    # the example protocol error at lines 241-252 has the code -32602 and the
+    # message Unknown tool: invalid_tool_name.
     #
     # == Revisions
     #
     # The table above is the 2024-11-05 behavior, which this class implements
-    # and which is all an endpoint serves unless it is enabled with other
-    # +protocol_versions+. Requests under 2026-07-28 are handled by
+    # for an endpoint whose +protocol_versions+ name that revision. Requests
+    # under 2026-07-28, the default, are handled by
     # {Otto::MCP::Protocol::Modern}. An endpoint that serves both picks per
     # request: a request that declares a 2026-07-28 or unknown version, in the
     # MCP-Protocol-Version header or in its +_meta+, goes to Modern, and a
@@ -53,9 +59,8 @@ class Otto
         -32_700 => 400, # Parse error
         -32_600 => 400, # Invalid Request
         -32_601 => 400, # Method not found
-        -32_602 => 400, # Invalid params
-        -32_001 => 404, # Resource not found
-        -32_002 => 404, # Tool not found
+        -32_602 => 400, # Invalid params, unknown tool
+        -32_002 => 404, # Resource not found
         -32_603 => 500, # Internal error
       }.freeze
 
@@ -71,7 +76,7 @@ class Otto
 
       attr_reader :registry, :settings
 
-      def initialize(otto_instance, settings = Settings.legacy)
+      def initialize(otto_instance, settings = Settings.default)
         @otto     = otto_instance
         @registry = Registry.new
         @settings = settings
@@ -268,7 +273,7 @@ class Otto
 
         return [success_response(id, resource), 'ok'] if resource
 
-        [error_response(id, -32_001, 'Resource not found', "Resource not found: #{uri}"), 'invalid_request']
+        [error_response(id, -32_002, 'Resource not found', "Resource not found: #{uri}"), 'invalid_request']
       end
 
       def handle_tools_list(data, env)
@@ -288,7 +293,7 @@ class Otto
         result            = INPUT_REQUEST_UNSUPPORTED if result.is_a?(InputRequired)
         [success_response(id, result), outcome]
       rescue Otto::MCP::ToolNotFoundError => e
-        [error_response(id, -32_002, 'Tool not found', e.message), 'invalid_request']
+        [error_response(id, -32_602, 'Tool not found', e.message), 'invalid_request']
       rescue InsufficientScopeError => e
         [insufficient_scope_response(id, e, env, tool: name), 'refused_scope']
       rescue StandardError => e

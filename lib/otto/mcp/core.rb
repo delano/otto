@@ -32,7 +32,8 @@ class Otto
       # @option options [Integer] :requests_per_minute MCP endpoint limit (default: 60)
       # @option options [Integer] :tools_per_minute tools/call limit (default: 20)
       # @option options [Array<String>, String] :protocol_versions MCP
-      #   revisions to serve (default: '2024-11-05'; '2026-07-28' when hosted)
+      #   revisions to serve (default: '2026-07-28'; '2024-11-05' only when
+      #   named, which hosted refuses)
       # @option options [#call] :authenticator takes (token, env) and returns
       #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise
       # @option options [Boolean] :hosted Require the authenticator, resource
@@ -46,7 +47,9 @@ class Otto
       # @option options [Array<String>] :scopes_supported Scopes named in the
       #   challenge to an unauthenticated request and in the metadata document
       # @option options [Array<String>] :allowed_origins Origins a browser
-      #   may call the endpoint from
+      #   may call the endpoint from. Every endpoint answers 403 to a request
+      #   whose Origin header is not listed, and passes one without the
+      #   header (default: [])
       # @option options [String] :request_state_secret Key material, at least
       #   32 bytes, for the requestState of input requests (default: generated
       #   per process; required when hosted)

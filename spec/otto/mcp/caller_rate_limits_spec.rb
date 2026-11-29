@@ -80,6 +80,18 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
       expect(Otto::MCP::TOO_MANY_REQUESTS).to eq(429)
     end
 
+    it 'leaves the id out on an endpoint enabled without protocol_versions, which serves 2026-07-28 only' do
+      default_endpoint = create_minimal_otto.tap do |otto|
+        otto.enable_mcp!(**endpoint_options.except(:protocol_versions), caller_rate_limits: { requests_per_minute: 1 })
+      end
+      tools_list(default_endpoint)
+
+      status, _headers, body = tools_list(default_endpoint, id: 7)
+
+      expect(status).to eq(429)
+      expect(body).not_to have_key('id')
+    end
+
     it 'returns the id when a tool call limit refuses it, since the body has been read' do
       limited = build_endpoint(caller_rate_limits: { tool_calls_per_minute: 1 })
       tool_call(limited)

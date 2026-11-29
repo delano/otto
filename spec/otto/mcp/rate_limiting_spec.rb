@@ -123,6 +123,7 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
       let(:token) { 'multi-app-token' }
       let(:match_data) { { limit: 1, period: 60, epoch_time: Time.now.to_i } }
 
+      # A 2024-11-05 request, sent to endpoints that serve that revision.
       def mcp_env(path, ip: '203.0.113.9')
         Rack::MockRequest.env_for(
           path,
@@ -135,7 +136,8 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
       end
 
       def mcp_app(endpoint, **opts)
-        otto = Otto.new(nil, { mcp_enabled: true, mcp_endpoint: endpoint, auth_tokens: [token] }.merge(opts))
+        otto = Otto.new(nil, { mcp_enabled: true, mcp_protocol_versions: '2024-11-05', mcp_endpoint: endpoint,
+                               auth_tokens: [token] }.merge(opts))
         Otto.unfreeze_for_testing(otto)
         otto
       end
@@ -334,6 +336,13 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
           JSON.parse(Rack::Attack.throttled_responder.call(bare_request(path, 'rack.attack.match_data' => match_data))[2].join)
         end
 
+        it 'comes with the code 429 under either revision' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a')
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/b', mcp_omit_null_id: true)
+
+          expect([throttled_body('/a'), throttled_body('/b')].map { |body| body.dig('error', 'code') }).to eq([429, 429])
+        end
+
         it 'is null for an endpoint that serves 2024-11-05' do
           Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a')
 
@@ -430,7 +439,8 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
         Rack::Attack.cache.store = RackAttackTestStore.new
 
         token = 'mounted-token'
-        otto  = Otto.new(nil, mcp_enabled: true, mcp_endpoint: '/_mcp', auth_tokens: [token], requests_per_minute: 1)
+        otto  = Otto.new(nil, mcp_enabled: true, mcp_protocol_versions: '2024-11-05', mcp_endpoint: '/_mcp',
+                              auth_tokens: [token], requests_per_minute: 1)
         Otto.unfreeze_for_testing(otto)
 
         # Rack::Attack goes inside the map so it sees the same SCRIPT_NAME /
@@ -524,7 +534,7 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
   end
 
   describe 'Rate limiting responses' do
-    it 'configures JSON-RPC error responses for MCP endpoints' do
+    it 'configures JSON-RPC error responses with the code 429 for MCP endpoints' do
       # Test that the MCP rate limiter sets up proper response format
       Otto::MCP::RateLimiter.configure_rack_attack!({})
 
@@ -546,7 +556,7 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
 
       response = JSON.parse(body.join)
       expect(response['jsonrpc']).to eq('2.0')
-      expect(response['error']['code']).to eq(-32_000)
+      expect(response['error']['code']).to eq(429)
     end
   end
 

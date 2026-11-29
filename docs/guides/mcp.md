@@ -242,9 +242,10 @@ On every call to a declared tool:
    refused. A root that takes its members through `allOf`, `anyOf`, `oneOf`,
    `$ref`, `$dynamicRef`, `if`, `then`, `else` or `dependentSchemas` gets
    `unevaluatedProperties: false` instead, since `additionalProperties` sees
-   only the properties beside it and would refuse those members. In a
-   `$schema` dialect older than 2019-09, which has no `unevaluatedProperties`,
-   such a root gets `additionalProperties: false` all the same. Set
+   only the properties beside it and would refuse those members. A `$schema`
+   dialect older than 2019-09 ignores `unevaluatedProperties`, so there every
+   root gets `additionalProperties: false`, even one that states
+   `unevaluatedProperties`. Set
    `additionalProperties: true` to accept other arguments. A call with invalid
    arguments returns a tool result with `isError: true` whose text names each
    location and rule, and never a value:

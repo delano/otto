@@ -12,7 +12,10 @@ Changed
   ``additionalProperties: false``. An input root of the first kind used to
   get ``additionalProperties: false``, which refused every member it took
   from those keywords. An input schema that states ``unevaluatedProperties``
-  at its root no longer has ``additionalProperties: false`` added.
+  at its root no longer has ``additionalProperties: false`` added, unless
+  its ``$schema`` names a dialect older than 2019-09, which ignores
+  ``unevaluatedProperties``. A root in such a dialect always gets
+  ``additionalProperties: false``.
 
 - A ``pattern`` in a declared tool's schemas is read as an ECMA-262 regular
   expression, so ``^`` and ``$`` match only at the start and end of the

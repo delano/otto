@@ -125,6 +125,25 @@ RSpec.describe Otto::MCP::Tool do
       expect(tool(output_schema: draft7).output_schema['additionalProperties']).to be(false)
     end
 
+    # Such a dialect ignores unevaluatedProperties, so stating it closes
+    # nothing.
+    it 'does not count a stated unevaluatedProperties as closing a root in a dialect that ignores it' do
+      draft7 = { '$schema' => 'http://json-schema.org/draft-07/schema#', type: 'object',
+                 properties: { a: { type: 'string' } }, unevaluatedProperties: false }
+
+      expect(tool(input_schema: draft7).input_schema['additionalProperties']).to be(false)
+      expect(tool(output_schema: draft7).output_schema['additionalProperties']).to be(false)
+      expect(tool(input_schema: draft7).input_violations('a' => 'x', 'more' => 1)).not_to be_empty
+      expect(tool(output_schema: draft7).output_violations('a' => 'x', 'more' => 1)).not_to be_empty
+    end
+
+    it 'counts a stated unevaluatedProperties in 2019-09, which has it' do
+      draft2019 = { '$schema' => 'https://json-schema.org/draft/2019-09/schema', type: 'object', unevaluatedProperties: false }
+
+      expect(tool(input_schema: draft2019).input_schema).not_to have_key('additionalProperties')
+      expect(tool(output_schema: draft2019).output_schema).not_to have_key('additionalProperties')
+    end
+
     it 'closes only the root' do
       nested = tool(output_schema: { type: 'object', properties: { meta: { type: 'object' } } }).output_schema
 

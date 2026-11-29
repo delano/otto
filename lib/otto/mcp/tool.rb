@@ -213,9 +213,10 @@ class Otto
         # unevaluatedProperties, which sees them as evaluated.
         COMPOSING = %w[allOf anyOf oneOf $ref $dynamicRef if then else dependentSchemas].freeze
 
-        # The dialects that have unevaluatedProperties. A root in another
-        # dialect is closed with additionalProperties, which can refuse
-        # members its composition allows but never admits one it does not.
+        # The dialects that have unevaluatedProperties. Another dialect
+        # ignores it, so a root there is closed with additionalProperties
+        # whether or not it states unevaluatedProperties. That can refuse
+        # members its composition allows, but never admits one it does not.
         UNEVALUATED_DIALECTS = %w[
           https://json-schema.org/draft/2020-12/schema
           https://json-schema.org/draft/2020-12/schema#
@@ -242,11 +243,12 @@ class Otto
         end
 
         def self.close_root(copy)
-          return copy if ROOT_CLOSERS.any? { |keyword| copy.key?(keyword) }
+          unevaluated = !copy.key?('$schema') || UNEVALUATED_DIALECTS.include?(copy['$schema'])
+          closers     = unevaluated ? ROOT_CLOSERS : %w[additionalProperties]
+          return copy if closers.any? { |keyword| copy.key?(keyword) }
 
-          composed = COMPOSING.any? { |keyword| copy.key?(keyword) }
-          unevaluated = composed && (!copy.key?('$schema') || UNEVALUATED_DIALECTS.include?(copy['$schema']))
-          copy[unevaluated ? 'unevaluatedProperties' : 'additionalProperties'] = false
+          composed = unevaluated && COMPOSING.any? { |keyword| copy.key?(keyword) }
+          copy[composed ? 'unevaluatedProperties' : 'additionalProperties'] = false
           copy
         end
         private_class_method :close_root

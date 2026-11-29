@@ -227,10 +227,25 @@ name can be registered once. A definition that Otto cannot enforce raises
 `ArgumentError` at registration: an invalid JSON Schema, a `$ref` that does
 not resolve inside the schema, a `$ref` to a network address, or an
 `x-mcp-header` annotation. Otto does not fetch remote schemas and does not
-implement the `Mcp-Param-*` request headers. `annotations:` with any other key,
-with a value of another type, or with a Symbol and a String spelling of one
-key, also raises `ArgumentError`. Otto checks the keys and types of the hints,
-not whether they describe the handler.
+implement the `Mcp-Param-*` request headers.
+`Otto::MCP::Registry#register_tool`, which takes a name, a description, an
+input schema and a handler and checks no arguments, refuses an
+`x-mcp-header` annotation in the same way, since it advertises the schema as
+given.
+
+A `$ref` is resolved as json_schemer resolves it when it validates: against
+the schema resource it is in. A subschema with an `$id` begins a resource, so
+`'$ref' => '#/$defs/date'` inside it names that subschema's own `$defs`.
+Registration reads only the keywords whose values are subschemas. The value
+of `const`, `enum`, `default`, `examples` or an unknown keyword is data, and
+a `$ref`, `$id`, `$anchor` or `x-mcp-header` key in it is not checked. A
+hosted endpoint still refuses an `$id` below the root of an output schema
+(see [Closed output schemas](#closed-output-schemas)).
+
+`annotations:` with any other key, with a value of another type, or with a
+Symbol and a String spelling of one key, also raises `ArgumentError`. Otto
+checks the keys and types of the hints, not whether they describe the
+handler.
 
 A declared tool cannot be replaced, and neither can a resource that requires
 scopes. A `TOOL` or `MCP` route line that names one raises
@@ -309,9 +324,11 @@ For `2026-07-28`, the default, see
 
 Every request must be a JSON-RPC 2.0 `POST` with
 `Content-Type: application/json`. A request needs `jsonrpc`, `id`, and
-`method`; `params`, when present, must be an object. The body must be UTF-8,
-and a number in it must be finite: `1e400`, which Ruby's JSON parser reads as
-`Infinity`, is refused as invalid JSON.
+`method`; `params`, when present, must be an object, and so must
+`arguments` in a `tools/call`. A member given as `null` or `false` is
+present and is refused. An omitted `arguments` is an empty object. The body
+must be UTF-8, and a number in it must be finite: `1e400`, which Ruby's JSON
+parser reads as `Infinity`, is refused as invalid JSON.
 
 Pass a configured token in either header. `Authorization` is checked first.
 
@@ -1247,7 +1264,8 @@ Responses that are the same under both revisions:
 | Invalid JSON, a body that is not UTF-8 or has a number that is not finite, an invalid request envelope, HTTP method, or content type | `400`, `-32700` or `-32600` |
 | Invalid method parameters | `400`, `-32602` |
 | Unknown tool | `400`, `-32602` |
-| `params` that is not an object | `400`, `-32600` with `enable_validation`, otherwise `-32602` |
+| `params` that is not an object, `null` included | `400`, `-32600` with `enable_validation`, otherwise `-32602` |
+| `arguments` of a `tools/call` that is not an object, `null` and `false` included | `400`, `-32602`; the handler does not run |
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | Invalid arguments for a declared tool, or `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |

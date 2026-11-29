@@ -114,6 +114,17 @@ class Otto
         }
       end
 
+      # The registration that handles +error+: the one for the most specific
+      # of its classes, as {#register_error_handler} stored it. An MCP tool
+      # or resource handler's Otto::ForbiddenError is answered with it.
+      #
+      # @param error [Exception]
+      # @return [Hash, nil] +:status+, +:log_level+ and +:handler+
+      # @api private
+      def error_handler_for(error)
+        find_error_handler(error)
+      end
+
       private
 
       # Find the best matching error handler by walking the exception's ancestor chain.

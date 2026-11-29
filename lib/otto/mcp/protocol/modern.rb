@@ -111,8 +111,11 @@ class Otto
           mismatch!('MCP-Protocol-Version header does not match the version in _meta') unless declared == version
 
           # Header and _meta agree on a revision this endpoint serves, but
-          # one that has no such metadata: only 2024-11-05 can get here.
-          unsupported!(version) unless @settings.modern_versions.include?(version)
+          # one that has no such metadata: only 2024-11-05 can get here. The
+          # client sends per-request metadata, so it is offered only the
+          # revisions that use it. Listing 2024-11-05 would have it send the
+          # same request again.
+          unsupported!(version, @settings.modern_versions) unless @settings.modern_versions.include?(version)
 
           halt!(-32_602, 'Invalid params', "Missing _meta #{META_CAPABILITIES}") unless meta[META_CAPABILITIES].is_a?(Hash)
 
@@ -122,9 +125,9 @@ class Otto
 
         # The version is the client's own header. It is repeated back only
         # when it is short printable ASCII, which every real version is.
-        def unsupported!(version)
+        def unsupported!(version, versions = supported)
           requested = version.b.match?(PRINTABLE) ? version.b.force_encoding(Encoding::UTF_8) : 'unrecognized'
-          halt!(UNSUPPORTED_VERSION, 'Unsupported protocol version', { supported: supported, requested: requested })
+          halt!(UNSUPPORTED_VERSION, 'Unsupported protocol version', { supported: versions, requested: requested })
         end
 
         # The Mcp-Name header repeats the tool name or resource URI. A value
@@ -212,6 +215,9 @@ class Otto
         rescue InsufficientScopeError => e
           @outcome = 'refused_scope'
           @protocol.insufficient_scope_response(@id, e, env, tool: name)
+        rescue Otto::ForbiddenError => e
+          @outcome = 'forbidden'
+          @protocol.forbidden_response(@id, e, env, tool: name)
         rescue Halt
           raise
         rescue StandardError => e
@@ -234,6 +240,9 @@ class Otto
         rescue InsufficientScopeError => e
           @outcome = 'refused_scope'
           @protocol.insufficient_scope_response(@id, e, env, resource: uri)
+        rescue Otto::ForbiddenError => e
+          @outcome = 'forbidden'
+          @protocol.forbidden_response(@id, e, env, resource: uri)
         rescue Halt
           raise
         rescue StandardError => e

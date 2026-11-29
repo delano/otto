@@ -10,6 +10,7 @@ require_relative 'auth/bearer'
 require_relative 'call'
 require_relative 'error_response'
 require_relative 'errors'
+require_relative 'handler_refusal'
 require_relative 'json_body'
 require_relative 'registry'
 require_relative 'settings'
@@ -159,6 +160,19 @@ class Otto
         [403, { 'content-type' => 'application/json', 'www-authenticate' => challenge }, [JSON.generate(body.compact)]]
       end
 
+      # The answer to a handler that raised Otto::ForbiddenError. See
+      # {Otto::MCP::HandlerRefusal}.
+      #
+      # @param id [String, Integer, nil] JSON-RPC id of the request
+      # @param error [Otto::ForbiddenError]
+      # @param env [Hash] Rack env
+      # @param target [Hash] the tool or resource whose handler refused
+      # @return [Array] Rack response
+      # @api private
+      def forbidden_response(id, error, env, target)
+        HandlerRefusal.response(@otto, id, error, env, target.merge(client_id: caller_in(env)&.client_id))
+      end
+
       # Log a handler failure without the exception's message, which can contain
       # anything the handler touched. The log entry and the backtrace share an
       # error_id, and the caller can be given the same id.
@@ -261,6 +275,8 @@ class Otto
           resource          = @registry.read_resource(uri, env)
         rescue InsufficientScopeError => e
           return [insufficient_scope_response(id, e, env, resource: uri), 'refused_scope']
+        rescue Otto::ForbiddenError => e
+          return [forbidden_response(id, e, env, resource: uri), 'forbidden']
         rescue StandardError => e
           log_failure('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
           return [error_response(id, -32_603, 'Internal error', 'Resource read failed'), 'failed']
@@ -298,6 +314,8 @@ class Otto
         [error_response(id, -32_602, 'Invalid params', e.violations), 'invalid_arguments']
       rescue InsufficientScopeError => e
         [insufficient_scope_response(id, e, env, tool: name), 'refused_scope']
+      rescue Otto::ForbiddenError => e
+        [forbidden_response(id, e, env, tool: name), 'forbidden']
       rescue StandardError => e
         code = e.is_a?(OutputValidationError) ? 'tool_output_invalid' : 'tool_failed'
         log_failure('MCP tool call failed', env, e, code: code, tool: name)

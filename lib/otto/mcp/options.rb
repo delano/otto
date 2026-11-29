@@ -88,6 +88,7 @@ class Otto
                  resource_uri: %i[resource_uri mcp_resource_uri],
         authorization_servers: %i[authorization_servers mcp_authorization_servers],
              scopes_supported: %i[scopes_supported mcp_scopes_supported],
+               implied_scopes: %i[implied_scopes mcp_implied_scopes],
               allowed_origins: %i[allowed_origins mcp_allowed_origins],
          request_state_secret: %i[request_state_secret mcp_request_state_secret],
                   server_info: %i[server_info mcp_server_info],
@@ -130,9 +131,28 @@ class Otto
                   auth_tokens: [].freeze,
             enable_validation: true,
          enable_rate_limiting: true,
-          requests_per_minute: 60,
-             tools_per_minute: 20,
         allow_unauthenticated: false,
+      }.freeze
+
+      # The limits per IP address when they are not given. They depend on
+      # whether the endpoint counts each verified caller, which is known only
+      # once a counter is found, so {Otto::MCP::Server#enable!} applies them
+      # with {.per_ip_limits} rather than {.normalize}.
+      # @api private
+      PER_IP_DEFAULTS = {
+        requests_per_minute: 60,
+           tools_per_minute: 20,
+      }.freeze
+
+      # The limits per IP address of an endpoint that counts each verified
+      # caller. They count every request before the caller is known, so
+      # callers whose client reaches the endpoint from one shared address
+      # share them. The request limit is five times the default request limit
+      # per caller, and tool calls are counted per caller and tenant only.
+      # @api private
+      PER_IP_DEFAULTS_WITH_CALLER_LIMITS = {
+        requests_per_minute: 600,
+           tools_per_minute: false,
       }.freeze
 
       # +mcp_+-prefixed constructor keys that gate *whether* MCP is enabled
@@ -159,9 +179,10 @@ class Otto
       # @param scope [Symbol] :explicit (strict; the default) or :constructor
       #   (permissive about non-MCP keys)
       # @return [Hash] canonical hash with keys :http_endpoint, :auth_tokens,
-      #   :enable_validation, :enable_rate_limiting, :requests_per_minute,
-      #   :tools_per_minute, :allow_unauthenticated, and each key of
-      #   {EXTENDED_ALIASES} that was supplied
+      #   :enable_validation, :enable_rate_limiting, :allow_unauthenticated,
+      #   :requests_per_minute and :tools_per_minute when supplied (see
+      #   {.per_ip_limits}), and each key of {EXTENDED_ALIASES} that was
+      #   supplied
       # @raise [ArgumentError] on an unrecognized key, conflicting aliases or
       #   String/Symbol spellings, values of the wrong type, auth tokens
       #   supplied but empty/blank, or a combination
@@ -186,6 +207,17 @@ class Otto
 
         OptionRules.check!(canonical)
         canonical
+      end
+
+      # @param canonical [Hash] options from {.normalize}
+      # @param caller_limits [Boolean] whether the endpoint counts each
+      #   verified caller
+      # @return [Hash] +:requests_per_minute+ and +:tools_per_minute+, the
+      #   values given or the defaults for the endpoint
+      # @api private
+      def self.per_ip_limits(canonical, caller_limits:)
+        defaults = caller_limits ? PER_IP_DEFAULTS_WITH_CALLER_LIMITS : PER_IP_DEFAULTS
+        defaults.merge(canonical.slice(*defaults.keys))
       end
 
       # Read the constructor-only gating keys (+mcp_enabled+, +mcp_http+,
@@ -299,19 +331,25 @@ class Otto
       private_class_method :reject_bare_extended_keys!
 
       # @api private
+      def self.positive_integer!(key, value, alternative = '')
+        return value if value.is_a?(Integer) && value.positive?
+
+        raise ArgumentError, "MCP #{key} must be a positive Integer#{alternative}, got #{value.inspect}"
+      end
+      private_class_method :positive_integer!
+
+      # @api private
       def self.coerce_option(key, value)
         case key
         when :auth_tokens
           coerce_auth_tokens!(value)
         when :enable_validation, :enable_rate_limiting, :allow_unauthenticated
           coerce_boolean!(key, value)
-        when :requests_per_minute, :tools_per_minute
-          unless value.is_a?(Integer) && value.positive?
-            raise ArgumentError,
-                  "MCP #{key} must be a positive Integer, got #{value.inspect}"
-          end
-
-          value
+        when :requests_per_minute
+          positive_integer!(key, value)
+        when :tools_per_minute
+          # false leaves tool calls out of the limits per IP address.
+          value == false ? value : positive_integer!(key, value, ' or false')
         when :http_endpoint
           unless value.is_a?(String) && value.start_with?('/')
             raise ArgumentError,

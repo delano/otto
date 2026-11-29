@@ -58,8 +58,20 @@ end
 # cache around each example, so throttle counts never leak either.
 RSpec.shared_context 'with rack attack isolation' do
   around do |example|
+    # An example can load rack-attack itself, for example through
+    # Otto::Security::RateLimiting.ensure_available!. What it configures then
+    # is reset to a freshly loaded Rack::Attack's: no store, no throttles,
+    # no registered MCP endpoint.
     unless defined?(Rack::Attack)
-      example.run
+      begin
+        example.run
+      ensure
+        if defined?(Rack::Attack)
+          Rack::Attack.cache.store = nil
+          Rack::Attack.throttles.clear
+          Otto::MCP::RateLimiter.reset_endpoints!
+        end
+      end
       next
     end
 

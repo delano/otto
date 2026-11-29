@@ -69,6 +69,66 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
       expect(seen).to be_empty
     end
 
+    describe 'a refusal' do
+      let(:logged) { Hash.new { |hash, level| hash[level] = [] } }
+
+      before do
+        %i[info warn].each { |level| allow(Otto.logger).to receive(level) { |line| logged[level] << line } }
+      end
+
+      it 'is logged at info when no Authorization header was sent' do
+        expect(auth.authenticate(env_with)).to be_nil
+        expect(logged[:info].join).to include('MCP request has no bearer token')
+        expect(logged[:warn]).to be_empty
+      end
+
+      it 'is logged as a warning for a Bearer credential that is not a token' do
+        expect(auth.authenticate(env_with('Bearer two words'))).to be_nil
+        expect(logged[:warn].join).to include('MCP Authorization header is not a usable bearer token')
+        expect(logged[:warn].join).not_to include('two words')
+      end
+
+      it 'is logged as a warning for an Authorization header of another scheme, without its value' do
+        ['Basic dXNlcjpwYXNzd29yZA==', 'Token sekret-value'].each do |header|
+          expect(auth.authenticate(env_with(header))).to be_nil
+        end
+
+        expect(logged[:warn].grep(/MCP Authorization header is not a usable bearer token/).size).to eq(2)
+        expect(logged[:info].join).not_to include('MCP')
+        expect(logged.values.join).not_to include('dXNlcjpwYXNzd29yZA==', 'sekret-value')
+      end
+
+      it 'is logged as a warning for a token the authenticator refuses, without the token' do
+        expect(auth.authenticate(env_with('Bearer other-token'))).to be_nil
+        expect(logged[:warn].join).to include('MCP token refused by the authenticator')
+        expect(logged.values.join).not_to include('other-token')
+      end
+
+      it 'is not logged for a token the authenticator accepts' do
+        auth.authenticate(env_with('Bearer good-token'))
+
+        expect(logged[:warn]).to be_empty
+        expect(logged[:info].join).not_to include('MCP')
+      end
+    end
+
+    describe 'with implied_scopes' do
+      it 'raises a TypeError naming the class when a subclass of Context cannot be built from its members' do
+        plan_context = Class.new(Otto::MCP::Auth::Context) do
+          def initialize(plan:, **members)
+            @plan = plan
+            super(**members)
+          end
+        end
+        issued = plan_context.new(plan: 'pro', subject: 'cust_1', scopes: 'files', audience: resource_uri)
+        auth   = described_class.new(->(_token, _env) { issued }, resource_uri: resource_uri,
+          implied_scopes: { 'files' => ['files:read'] })
+
+        expect { auth.authenticate(env_with('Bearer good-token')) }
+          .to raise_error(TypeError, /implied_scopes builds .* again from the members of Otto::MCP::Auth::Context/)
+      end
+    end
+
     it 'rejects a context whose audience does not name this endpoint' do
       elsewhere = Otto::MCP::Auth::Context.new(subject: 'cust_1', client_id: 'client_a', audience: 'https://api.example.com')
       logged    = []

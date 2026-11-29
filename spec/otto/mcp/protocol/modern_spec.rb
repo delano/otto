@@ -171,6 +171,31 @@ RSpec.describe Otto::MCP::Protocol::Modern do
       end
     end
 
+    # A request with per-request metadata is served by the 2026-07-28
+    # handler, which cannot serve 2024-11-05. A client that chose from a
+    # list naming 2024-11-05 would send the same request again.
+    context 'when the endpoint also serves 2024-11-05 and the header and _meta both name it' do
+      let(:options)     { { protocol_versions: %w[2024-11-05 2026-07-28] } }
+      let(:mcp_version) { '2024-11-05' }
+
+      it 'lists only the revisions that use per-request metadata' do
+        status, _headers, body = call('tools/list')
+
+        expect(status).to eq(400)
+        expect(body.dig('error', 'code')).to eq(-32_022)
+        expect(body.dig('error', 'data')).to eq('supported' => ['2026-07-28'], 'requested' => '2024-11-05')
+      end
+    end
+
+    context 'when the endpoint also serves 2024-11-05 and the header names a revision it does not serve' do
+      let(:options)     { { protocol_versions: %w[2024-11-05 2026-07-28] } }
+      let(:mcp_version) { '2027-01-01' }
+
+      it 'lists every revision it serves' do
+        expect(call('tools/list')[2].dig('error', 'data', 'supported')).to eq(%w[2026-07-28 2024-11-05])
+      end
+    end
+
     it 'does not repeat back a version header that is not short printable ASCII' do
       [(+"2027\xFF").force_encoding(Encoding::UTF_8), "2027\xFF".b, 'v' * 200, "2027\n01"].each do |odd|
         status, _headers, body = call('tools/list', {}, headers: { 'HTTP_MCP_PROTOCOL_VERSION' => odd })

@@ -5,6 +5,7 @@
 require 'uri'
 
 require_relative '../errors'
+require_relative '../../core/redacted_inspect'
 require_relative 'context'
 
 class Otto
@@ -68,7 +69,12 @@ class Otto
       # {Otto::MCP::AuthenticatorError} with the original's class and
       # backtrace, without its message, which could quote the token, and
       # without a cause.
+      #
+      # #inspect shows the verifier as [REDACTED]: its own #inspect can print
+      # the key material it was built with.
       class BearerAuth
+        include Otto::Core::RedactedInspect
+
         # A token longer than this is rejected before the verifier sees it.
         MAX_TOKEN_BYTES = 4096
 
@@ -154,6 +160,10 @@ class Otto
         end
 
         private
+
+        def redacted_inspect_value(ivar, value)
+          ivar == :@verifier ? redacted_placeholder(value) : super
+        end
 
         def verify(token, env)
           @verifier.call(token, env)

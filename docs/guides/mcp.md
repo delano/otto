@@ -642,7 +642,7 @@ otto.enable_mcp!(
 | `authenticator:` | Every request has a verified caller. `auth_tokens:` and `allow_unauthenticated: true` are refused. |
 | `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint, and a client must be able to find where to get one. |
 | `2026-07-28` only | `protocol_versions` defaults to it, and a list that includes `2024-11-05` is refused. |
-| Every tool states `output_schema:` and `scopes:` | Nothing a tool returns is unchecked, and no tool is open to every caller by omission. `scopes: []` states that any authenticated caller may use the tool. |
+| Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. Otto does not close an output schema: it admits any property the schema does not forbid, so state `additionalProperties: false` on each object a tool returns. `scopes: []` states that any authenticated caller may use the tool. |
 | Every resource states `scopes:` | As for tools. |
 | No `MCP` or `TOOL` route lines | A route line has no place for schemas or scopes. Loading one raises `Otto::RouteDefinitionError`. Use `register_mcp_tool` and `register_mcp_resource`. |
 | Enabled before anything is registered | `enable_mcp!(hosted: true)` raises if a tool or resource is already registered, for example from a routes file loaded with `mcp_http: false`. |

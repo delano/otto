@@ -26,9 +26,9 @@ class Otto
       # for the definition keywords.
       #
       # On a hosted endpoint +output_schema:+ and +scopes:+ must both be
-      # given, so that nothing a tool returns is unchecked and no tool is
-      # open to every caller by omission. +scopes: []+ states that any
-      # authenticated caller may use the tool.
+      # given, so that every return value is checked against a stated schema
+      # and no tool is open to every caller by omission. +scopes: []+
+      # states that any authenticated caller may use the tool.
       #
       # @param name [String]
       # @param handler [#call, String, nil] takes +(arguments, env)+; the

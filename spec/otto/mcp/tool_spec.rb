@@ -50,6 +50,14 @@ RSpec.describe Otto::MCP::Tool do
       expect(tool(input_schema: open_schema).input_violations('operation_id' => 'a', 'more' => 1)).to be_empty
     end
 
+    it 'keeps an explicit unevaluatedProperties at the root of the input schema' do
+      composed = { type: 'object', unevaluatedProperties: false, allOf: [{ properties: { operation_id: { type: 'string' } } }] }
+
+      expect(tool(input_schema: composed).input_schema).not_to have_key('additionalProperties')
+      expect(tool(input_schema: composed).input_violations('operation_id' => 'a')).to be_empty
+      expect(tool(input_schema: composed).input_violations('operation_id' => 'a', 'more' => 1)).not_to be_empty
+    end
+
     it 'lists what a client needs and nothing about the handler or scopes' do
       built = tool(output_schema: output_schema, scopes: %w[handoff:read], title: 'Delivery status',
                    annotations: { readOnlyHint: true })
@@ -60,6 +68,131 @@ RSpec.describe Otto::MCP::Tool do
 
     it 'leaves optional members out of the listing' do
       expect(tool.listing.keys).to eq(%i[name description inputSchema])
+    end
+  end
+
+  describe 'the output schema' do
+    it 'closes an object root that does not say what it does with other properties' do
+      built = tool(output_schema: { type: 'object', properties: { state: { type: 'string' } } })
+
+      expect(built.output_schema['additionalProperties']).to be(false)
+      expect(built.listing[:outputSchema]['additionalProperties']).to be(false)
+      expect(built.output_violations('state' => 'queued', 'receipt_key' => 'r')).to eq([{ keyword: 'schema', schema_pointer: '/additionalProperties' }])
+    end
+
+    it 'closes a root whose type list includes object' do
+      expect(tool(output_schema: { type: %w[object null] }).output_schema['additionalProperties']).to be(false)
+    end
+
+    it 'keeps a stated additionalProperties or unevaluatedProperties' do
+      expect(tool(output_schema: { type: 'object', additionalProperties: true }).output_schema['additionalProperties']).to be(true)
+      expect(tool(output_schema: { type: 'object', unevaluatedProperties: false }).output_schema).not_to have_key('additionalProperties')
+    end
+
+    it 'leaves a root that is not an object as it was given' do
+      expect(tool(output_schema: { type: 'array', items: { type: 'string' } }).output_schema).not_to have_key('additionalProperties')
+      expect(tool(output_schema: { anyOf: [{ type: 'string' }] }).output_schema).not_to have_key('additionalProperties')
+    end
+
+    # additionalProperties sees only the properties beside it, so it would
+    # refuse every member such a root takes from elsewhere.
+    {
+      'oneOf' => [{ type: 'object', oneOf: [
+        { properties: { state: { const: 'queued' }, id: { type: 'string' } }, required: ['state'] },
+        { properties: { state: { const: 'failed' }, reason: { type: 'string' } }, required: ['state'] },
+      ] }, { 'state' => 'queued', 'id' => 'op_1' }],
+      'anyOf' => [{ type: 'object', anyOf: [{ properties: { id: { type: 'string' } } }] }, { 'id' => 'op_1' }],
+      'allOf' => [{ type: 'object', allOf: [{ properties: { id: { type: 'string' } } }] }, { 'id' => 'op_1' }],
+      '$ref' => [{ type: 'object', '$ref' => '#/$defs/out', '$defs' => { out: { properties: { id: { type: 'string' } } } } },
+                 { 'id' => 'op_1' }],
+      'if and then' => [{ type: 'object', if: true, then: { properties: { id: { type: 'string' } } } }, { 'id' => 'op_1' }],
+      'dependentSchemas' => [{ type: 'object', properties: { id: { type: 'string' } },
+                               dependentSchemas: { id: { properties: { note: { type: 'string' } } } } },
+                             { 'id' => 'op_1', 'note' => 'n' }],
+    }.each do |keyword, (schema, value)|
+      it "closes a root that takes members through #{keyword} with unevaluatedProperties" do
+        built = tool(output_schema: schema)
+
+        expect(built.output_schema).to include('unevaluatedProperties' => false).and(satisfy { |s| !s.key?('additionalProperties') })
+        expect(built.output_violations(value)).to be_empty
+        expect(built.output_violations(value.merge('receipt' => { 'k' => 1 }))).not_to be_empty
+      end
+    end
+
+    it 'closes a composed root with additionalProperties in a dialect that has no unevaluatedProperties' do
+      draft7 = { '$schema' => 'http://json-schema.org/draft-07/schema#', type: 'object', allOf: [{ properties: { id: {} } }] }
+
+      expect(tool(output_schema: draft7).output_schema['additionalProperties']).to be(false)
+    end
+
+    # Such a dialect ignores unevaluatedProperties, so stating it closes
+    # nothing.
+    it 'does not count a stated unevaluatedProperties as closing a root in a dialect that ignores it' do
+      draft7 = { '$schema' => 'http://json-schema.org/draft-07/schema#', type: 'object',
+                 properties: { a: { type: 'string' } }, unevaluatedProperties: false }
+
+      expect(tool(input_schema: draft7).input_schema['additionalProperties']).to be(false)
+      expect(tool(output_schema: draft7).output_schema['additionalProperties']).to be(false)
+      expect(tool(input_schema: draft7).input_violations('a' => 'x', 'more' => 1)).not_to be_empty
+      expect(tool(output_schema: draft7).output_violations('a' => 'x', 'more' => 1)).not_to be_empty
+    end
+
+    it 'counts a stated unevaluatedProperties in 2019-09, which has it' do
+      draft2019 = { '$schema' => 'https://json-schema.org/draft/2019-09/schema', type: 'object', unevaluatedProperties: false }
+
+      expect(tool(input_schema: draft2019).input_schema).not_to have_key('additionalProperties')
+      expect(tool(output_schema: draft2019).output_schema).not_to have_key('additionalProperties')
+    end
+
+    it 'closes only the root' do
+      nested = tool(output_schema: { type: 'object', properties: { meta: { type: 'object' } } }).output_schema
+
+      expect(nested.dig('properties', 'meta')).to eq('type' => 'object')
+    end
+  end
+
+  describe 'the input schema of a composed root' do
+    it 'is closed with unevaluatedProperties, as the output schema is' do
+      composed = { type: 'object', oneOf: [{ properties: { operation_id: { type: 'string' } }, required: ['operation_id'] },
+                                           { properties: { recipient: { type: 'string' } }, required: ['recipient'] }] }
+      built    = tool(input_schema: composed)
+
+      expect(built.input_schema['unevaluatedProperties']).to be(false)
+      expect(built.input_schema).not_to have_key('additionalProperties')
+      expect(built.input_violations('operation_id' => 'op_1')).to be_empty
+      expect(built.input_violations('operation_id' => 'op_1', 'more' => 1)).not_to be_empty
+    end
+  end
+
+  describe 'annotations' do
+    it 'accepts title and the four hints, with Symbol or String keys' do
+      built = tool(annotations: { title: 'Status', readOnlyHint: true, 'destructiveHint' => false, idempotentHint: true,
+                                  openWorldHint: false })
+
+      expect(built.annotations).to eq('title' => 'Status', 'readOnlyHint' => true, 'destructiveHint' => false,
+        'idempotentHint' => true, 'openWorldHint' => false)
+      expect(built.annotations).to be_frozen
+    end
+
+    {
+      'a misspelled hint' => [{ readonlyHint: true }, 'readonlyHint'],
+      'a hint that is not true or false' => [{ readOnlyHint: 'yes' }, 'readOnlyHint'],
+      'a title that is not a String' => [{ title: 7 }, 'title'],
+      'a key MCP does not define' => [{ priority: 1, readOnlyHint: true }, 'priority'],
+    }.each do |label, (annotations, named)|
+      it "refuses #{label}, naming the key" do
+        expect { tool(annotations: annotations) }
+          .to raise_error(ArgumentError, /annotations are title \(a String\) and readOnlyHint, .* got #{named}\z/)
+      end
+    end
+
+    it 'refuses a Symbol and a String spelling of one annotation' do
+      expect { tool(annotations: { destructiveHint: true, 'destructiveHint' => false }) }
+        .to raise_error(ArgumentError, 'MCP tool get_delivery_status annotations name destructiveHint more than once')
+    end
+
+    it 'refuses annotations that are not a Hash' do
+      expect { tool(annotations: [:readOnlyHint]) }.to raise_error(ArgumentError, /annotations must be a Hash, got Array/)
     end
   end
 
@@ -83,6 +216,26 @@ RSpec.describe Otto::MCP::Tool do
       surplus = (1..50).to_h { |n| ["extra#{n}", n] }
 
       expect(tool.input_violations(surplus).size).to eq(described_class::MAX_REPORTED_VIOLATIONS)
+    end
+  end
+
+  # A Ruby $ matches before a newline, so a pattern read as Ruby would admit
+  # a reveal URL on the line after a valid value.
+  describe 'a pattern anchored with ^ and $' do
+    let(:anchored) { { type: 'object', properties: { id: { type: 'string', pattern: '^op_[a-z0-9]{3}$' } } } }
+
+    it 'matches the whole string in the output schema' do
+      built = tool(output_schema: anchored)
+
+      expect(built.output_violations('id' => 'op_abc')).to be_empty
+      expect(built.output_violations('id' => "op_abc\nhttps://onetime.example/secret/abc")).not_to be_empty
+    end
+
+    it 'matches the whole string in the input schema' do
+      built = tool(input_schema: anchored)
+
+      expect(built.input_violations('id' => 'op_abc')).to be_empty
+      expect(built.input_violations('id' => "op_abc\nhttps://onetime.example/secret/abc")).not_to be_empty
     end
   end
 
@@ -155,6 +308,10 @@ RSpec.describe Otto::MCP::Tool do
       'a scope with a space' => [{ scopes: ['handoff read'] }, /scopes must be OAuth scope tokens/],
       'a scope with a quote' => [{ scopes: ['hand"off'] }, /scopes must be OAuth scope tokens/],
       'a non-String scope' => [{ scopes: [:admin] }, /scopes must be OAuth scope tokens/],
+      'scopes of false' => [{ scopes: false }, /scopes must be a String or an Array of OAuth scope tokens, got FalseClass/],
+      'an input schema of false' => [{ input_schema: false }, /input_schema must be a Hash/],
+      'an output schema of false, which would skip every check' => [{ output_schema: false }, /output_schema must be a Hash/],
+      'an output schema of true' => [{ output_schema: true }, /output_schema must be a Hash/],
     }.each do |label, (overrides, message)|
       it "refuses #{label}" do
         expect { tool(**overrides) }.to raise_error(ArgumentError, message)
@@ -172,6 +329,18 @@ RSpec.describe Otto::MCP::Tool do
         expect { tool(input_schema: schema) }.to raise_error(ArgumentError, /input_schema cannot be used/)
         expect { tool(output_schema: schema) }.to raise_error(ArgumentError, /output_schema cannot be used/)
       end
+    end
+
+    # json_schemer's error quotes the reference, and full_message includes
+    # the cause.
+    it 'does not print a reference it cannot resolve, in the message or a cause' do
+      schema = { type: 'object', properties: { a: { '$ref' => '//admin:pa55word@schemas.example.com/a.json' } } }
+
+      expect { tool(input_schema: schema) }.to raise_error(ArgumentError) { |error|
+        expect(error.message).to eq('MCP tool get_delivery_status input_schema cannot be used: UnknownRef')
+        expect(error.cause).to be_nil
+        expect(error.full_message(highlight: false)).not_to include('pa55word')
+      }
     end
 
     it 'accepts a local $ref' do

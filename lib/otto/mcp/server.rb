@@ -298,6 +298,7 @@ class Otto
 
         Auth::BearerAuth.new(options[:authenticator],
           resource_uri: options[:resource_uri],
+          authorization_servers: options[:authorization_servers],
           challenge_scopes: options.fetch(:scopes_supported, []))
       end
 

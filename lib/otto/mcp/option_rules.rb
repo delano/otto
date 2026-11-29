@@ -32,8 +32,8 @@ class Otto
         when :protocol_versions then protocol_versions(value)
         when :hosted then boolean(key, value)
         when :authenticator then callable(key, value)
-        when :resource_uri then http_uri(key, value, fragment: false)
-        when :authorization_servers then list(key, value).map { |url| http_uri(key, url, fragment: false) }.freeze
+        when :resource_uri then http_uri(key.to_s, value)
+        when :authorization_servers then authorization_servers(value)
         when :scopes_supported then Tool.normalize_scopes(list(key, value), 'MCP scopes_supported')
         when :allowed_origins then origins(value)
         when :request_state_secret then secret(key, value)
@@ -80,10 +80,14 @@ class Otto
       end
       private_class_method :check_resource!
 
+      # A hosted endpoint usually runs as more than one process, and a
+      # generated request_state_secret differs in each, so a client's retry
+      # would be refused by any process that did not issue its state.
       def self.check_hosted!(canonical)
-        missing = %i[authenticator resource_uri authorization_servers].reject { |key| canonical.key?(key) }
+        missing = %i[authenticator resource_uri authorization_servers request_state_secret].reject { |key| canonical.key?(key) }
         raise ArgumentError, "MCP hosted: true requires #{missing.join(', ')}" unless missing.empty?
 
+        check_hosted_urls!(canonical)
         canonical[:protocol_versions] ||= MODERN_PROTOCOL_VERSIONS
         legacy = canonical[:protocol_versions] & LEGACY_PROTOCOL_VERSIONS
         return if legacy.empty?
@@ -92,6 +96,29 @@ class Otto
               "MCP hosted: true serves #{MODERN_PROTOCOL_VERSIONS.join(', ')} only, got protocol_versions #{legacy.join(', ')}"
       end
       private_class_method :check_hosted!
+
+      # The resource URI and the authorization servers are published in the
+      # protected resource metadata, and a client sends its credentials to
+      # them. The message names the options, not the URLs, which could
+      # contain a password.
+      def self.check_hosted_urls!(canonical)
+        urls = { 'resource_uri' => canonical[:resource_uri] }
+        canonical[:authorization_servers].each_with_index { |url, index| urls["authorization_servers[#{index}]"] = url }
+        refused = urls.reject { |_name, url| https_without_userinfo?(url) }.keys
+        return if refused.empty?
+
+        raise ArgumentError,
+              'MCP hosted: true requires https URLs with no user name or password for resource_uri and ' \
+              "authorization_servers, got #{refused.join(', ')}"
+      end
+      private_class_method :check_hosted_urls!
+
+      # Called with a URL that http_uri has accepted. The authority is read
+      # from the String, since URI drops an empty userinfo such as https://@host.
+      def self.https_without_userinfo?(url)
+        URI.parse(url).is_a?(URI::HTTPS) && !url[%r{\A[^:]+://([^/?#]*)}, 1].include?('@')
+      end
+      private_class_method :https_without_userinfo?
 
       def self.protocol_versions(value)
         versions = list(:protocol_versions, value)
@@ -129,15 +156,34 @@ class Otto
       end
       private_class_method :callable
 
-      def self.http_uri(key, value, fragment:)
-        uri = value.is_a?(String) ? URI.parse(value) : nil
-        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && (fragment || uri.fragment.nil?)
+      # A URL could contain a password, so the message names the option, or
+      # the entry by its index, and prints no URL.
+      def self.authorization_servers(value)
+        entries = value.is_a?(String) ? [value] : value
+        listed  = entries.is_a?(Array) && !entries.empty?
+        raise ArgumentError, "MCP authorization_servers must be a String or a non-empty Array of Strings, got #{value.class}" unless listed
 
-        raise ArgumentError, "MCP #{key} must be an absolute http or https URI without a fragment, got #{value.inspect}"
+        entries.each_with_index.map { |url, index| http_uri("authorization_servers[#{index}]", url) }.freeze
+      end
+      private_class_method :authorization_servers
+
+      # @param label [String] the option, or the entry and its index
+      def self.http_uri(label, value)
+        uri = value.is_a?(String) ? URI.parse(value) : nil
+        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && uri.fragment.nil?
+
+        raise_not_http_uri!(label, value)
       rescue URI::InvalidURIError
-        raise ArgumentError, "MCP #{key} must be an absolute http or https URI without a fragment, got #{value.inspect}"
+        raise_not_http_uri!(label, value)
       end
       private_class_method :http_uri
+
+      # Raised with no cause: a URI::InvalidURIError quotes the URL.
+      def self.raise_not_http_uri!(label, value)
+        given = value.is_a?(String) ? '' : ", got #{value.class}"
+        raise ArgumentError, "MCP #{label} must be an absolute http or https URI without a fragment#{given}", cause: nil
+      end
+      private_class_method :raise_not_http_uri!
 
       # An empty Array is meaningful here: it refuses every request that has
       # an Origin header.

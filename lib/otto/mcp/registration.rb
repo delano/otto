@@ -70,7 +70,7 @@ class Otto
         raise ArgumentError, "MCP resource #{uri} handler must respond to #call" unless handler.respond_to?(:call)
         raise ArgumentError, "MCP resource #{uri} is already registered" if @protocol.registry.resource?(uri)
 
-        scopes = Tool.normalize_scopes(definition[:scopes] || [], "MCP resource #{uri}")
+        scopes = Tool.normalize_scopes(definition[:scopes].nil? ? [] : definition[:scopes], "MCP resource #{uri}")
         require_authenticator_for!("resource #{uri}", scopes)
         @protocol.registry.register_resource(uri, name || extract_name_from_uri(uri), description, mime_type, handler,
           scopes: scopes)

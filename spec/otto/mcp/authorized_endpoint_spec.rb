@@ -259,6 +259,27 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
       expect(otto.mcp_server.protected_resource_metadata).to include('resource' => resource_uri).and be_frozen
     end
 
+    # A client "MUST ... use the resource metadata URL from the parsed
+    # WWW-Authenticate headers when present"
+    # (2026-07-28/basic/authorization/authorization-server-discovery.mdx:47).
+    it 'is served at the URL the challenge names when the endpoint path differs from the path of resource_uri' do
+      app       = build_endpoint(http_endpoint: '/_mcp')
+      challenge = modern_call(app, 'tools/list', {}, path: '/_mcp')[1]['www-authenticate']
+
+      expect(challenge).to include('resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"')
+      expect(app.call(Rack::MockRequest.env_for('/.well-known/oauth-protected-resource/mcp')).first).to eq(200)
+      expect(app.call(Rack::MockRequest.env_for('/.well-known/oauth-protected-resource/_mcp')).first).to eq(404)
+    end
+
+    # Otto::Route reads a :name segment as a parameter, so a resource path
+    # with one would otherwise answer for every value of it.
+    it 'is served at exactly the path of a resource_uri that a route pattern would read differently' do
+      app = build_endpoint(resource_uri: 'https://mcp.example.com/:tenant/mcp@v1')
+
+      expect(app.call(Rack::MockRequest.env_for('/.well-known/oauth-protected-resource/:tenant/mcp@v1')).first).to eq(200)
+      expect(app.call(Rack::MockRequest.env_for('/.well-known/oauth-protected-resource/acme/mcp@v1')).first).to eq(404)
+    end
+
     it 'is absent from an endpoint that has no resource URI' do
       app = create_minimal_otto.tap { |plain| plain.enable_mcp!(allow_unauthenticated: true, enable_rate_limiting: false) }
 

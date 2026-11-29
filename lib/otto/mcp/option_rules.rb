@@ -38,6 +38,7 @@ class Otto
         when :resource_uri then published_url(key.to_s, value)
         when :authorization_servers then authorization_servers(value)
         when :scopes_supported then Tool.normalize_scopes(list(key, value), 'MCP scopes_supported')
+        when :implied_scopes then implied_scopes(value)
         when :allowed_origins then origins(value)
         when :request_state_secret then secret(key, value)
         when :server_info then server_info(value)
@@ -77,7 +78,7 @@ class Otto
       private_class_method :check_authenticator!
 
       def self.check_resource!(canonical)
-        orphans = canonical[:authenticator] ? [] : %i[resource_uri scopes_supported].select { |key| canonical.key?(key) }
+        orphans = canonical[:authenticator] ? [] : %i[resource_uri scopes_supported implied_scopes].select { |key| canonical.key?(key) }
         message = "MCP #{orphans.join(' and ')} apply to an authenticator. Set authenticator: as well."
         raise ArgumentError, message unless orphans.empty?
 
@@ -169,6 +170,43 @@ class Otto
       private_class_method :protocol_versions
 
       # A String or a non-empty Array of Strings, as an Array.
+      # A Hash of a scope to the scopes it implies, which the specification
+      # asks servers to account for: "Servers **MUST** account for scope
+      # hierarchies, where a broader scope implies narrower ones, when
+      # deciding whether a token is sufficient for an operation."
+      # (2026-07-28/basic/authorization/index.mdx:424-425). The canonical
+      # form is closed under implication: files => files:read and
+      # files:read => files:read:meta give files both narrower scopes.
+      #
+      # @return [Hash{String => Array<String>}] frozen
+      def self.implied_scopes(value)
+        unless value.is_a?(Hash) && !value.empty?
+          raise ArgumentError,
+                "MCP implied_scopes must be a non-empty Hash of a scope to the scopes it implies, got #{value.class}"
+        end
+
+        label  = 'MCP implied_scopes'
+        direct = value.to_h do |scope, implied|
+          [Tool.normalize_scopes([scope], label).first, Tool.normalize_scopes(implied, label)]
+        end
+        direct.to_h { |scope, _| [scope, implication_closure(scope, direct)] }.freeze
+      end
+      private_class_method :implied_scopes
+
+      def self.implication_closure(scope, direct)
+        found   = []
+        pending = direct.fetch(scope).dup
+        until pending.empty?
+          implied = pending.shift
+          next if implied == scope || found.include?(implied)
+
+          found << implied
+          pending.concat(direct.fetch(implied, []))
+        end
+        found.freeze
+      end
+      private_class_method :implication_closure
+
       def self.list(key, value)
         entries = value.is_a?(String) ? [value] : value
         return entries if entries.is_a?(Array) && !entries.empty? && entries.all?(String)

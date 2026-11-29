@@ -159,6 +159,26 @@ class Otto
         [403, { 'content-type' => 'application/json', 'www-authenticate' => challenge }, [JSON.generate(body.compact)]]
       end
 
+      # HTTP 403 for a handler that raised Otto::ForbiddenError, such as
+      # Otto::Security::AuthorizationError, as Otto answers one raised in a
+      # route. The message is the handler's and is returned, as Otto returns
+      # it from a route. There is no challenge, since no scope would help.
+      #
+      # @param id [String, Integer, nil] JSON-RPC id of the request
+      # @param error [Otto::ForbiddenError]
+      # @param env [Hash] Rack env
+      # @param target [Hash] the tool or resource whose handler refused
+      # @return [Array] Rack response
+      # @api private
+      def forbidden_response(id, error, env, target)
+        details = error.respond_to?(:to_log_data) ? error.to_log_data : { error: error.message }
+        Otto.structured_log(:warn, 'MCP call refused by the handler',
+          Otto::LoggingHelpers.request_context(env).merge(target).merge(client_id: caller_in(env)&.client_id).merge(details))
+
+        body = { jsonrpc: '2.0', id: id, error: { code: FORBIDDEN, message: 'Forbidden', data: error.message } }
+        [403, { 'content-type' => 'application/json' }, [JSON.generate(body.compact)]]
+      end
+
       # Log a handler failure without the exception's message, which can contain
       # anything the handler touched. The log entry and the backtrace share an
       # error_id, and the caller can be given the same id.
@@ -261,6 +281,8 @@ class Otto
           resource          = @registry.read_resource(uri, env)
         rescue InsufficientScopeError => e
           return [insufficient_scope_response(id, e, env, resource: uri), 'refused_scope']
+        rescue Otto::ForbiddenError => e
+          return [forbidden_response(id, e, env, resource: uri), 'forbidden']
         rescue StandardError => e
           log_failure('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
           return [error_response(id, -32_603, 'Internal error', 'Resource read failed'), 'failed']
@@ -298,6 +320,8 @@ class Otto
         [error_response(id, -32_602, 'Invalid params', e.violations), 'invalid_arguments']
       rescue InsufficientScopeError => e
         [insufficient_scope_response(id, e, env, tool: name), 'refused_scope']
+      rescue Otto::ForbiddenError => e
+        [forbidden_response(id, e, env, tool: name), 'forbidden']
       rescue StandardError => e
         code = e.is_a?(OutputValidationError) ? 'tool_output_invalid' : 'tool_failed'
         log_failure('MCP tool call failed', env, e, code: code, tool: name)

@@ -30,8 +30,11 @@ class Otto
       #   intentionally unauthenticated endpoint, silencing that warning (default: false)
       # @option options [Boolean] :enable_validation Enable JSON schema validation (default: true)
       # @option options [Boolean] :enable_rate_limiting Enable rate limiting (default: true)
-      # @option options [Integer] :requests_per_minute MCP endpoint limit (default: 60)
-      # @option options [Integer] :tools_per_minute tools/call limit (default: 20)
+      # @option options [Integer] :requests_per_minute MCP endpoint limit per
+      #   IP address (default: 60, or 600 with caller rate limits)
+      # @option options [Integer, false] :tools_per_minute tools/call limit per
+      #   IP address, false for none (default: 20, or false with caller rate
+      #   limits)
       # @option options [Array<String>, String] :protocol_versions MCP
       #   revisions to serve (default: '2026-07-28'; '2024-11-05' only when
       #   named, which hosted refuses)
@@ -63,6 +66,8 @@ class Otto
       #   in server/discover
       # @option options [Integer] :cache_ttl_ms How long clients may reuse
       #   list and discover results (default: 0)
+      # @option options [Hash{String => Array<String>, String}] :implied_scopes
+      #   each scope and the narrower scopes it implies (default: none)
       # @option options [Hash, false] :caller_rate_limits Limits per verified
       #   caller and minute, counted after authentication: :requests_per_minute
       #   and :tool_calls_per_minute, and optionally

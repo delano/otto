@@ -25,11 +25,13 @@ class Otto
       #   handler did not run
       # - +input_required+: the handler asked for input
       # - +refused_scope+: the caller lacks a scope, and the handler did not run
+      # - +forbidden+: the handler raised Otto::ForbiddenError, such as
+      #   Otto::Security::AuthorizationError
       # - +invalid_request+: the tool or resource is unknown, or the request's
       #   params or requestState were refused, and no handler ran
       # - +failed+: the handler raised, its result failed the output schema,
       #   or its input request could not be sent
-      OUTCOMES = %w[ok tool_error invalid_arguments input_required refused_scope invalid_request failed].freeze
+      OUTCOMES = %w[ok tool_error invalid_arguments input_required refused_scope forbidden invalid_request failed].freeze
 
       # Written in place of a tool name or resource URI that is not registered.
       UNREGISTERED = '[unregistered]'

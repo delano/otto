@@ -38,6 +38,30 @@ RSpec.describe Otto::MCP::Auth::TokenMiddleware do
     end
   end
 
+  describe 'a refusal by the static tokens' do
+    let(:logged) { Hash.new { |hash, level| hash[level] = [] } }
+    let(:middleware) do
+      security_config.mcp_auth = Otto::MCP::Auth::TokenAuth.new(['abc'])
+      described_class.new(app, security_config)
+    end
+
+    before do
+      %i[info warn].each { |level| allow(Otto.logger).to receive(level) { |line| logged[level] << line } }
+    end
+
+    it 'is logged at info when no token was sent' do
+      expect(middleware.call(mcp_env).first).to eq(401)
+      expect(logged[:info].join).to include('MCP request has no token')
+      expect(logged[:warn]).to be_empty
+    end
+
+    it 'is logged as a warning for a token that matches none, without the token' do
+      expect(middleware.call(mcp_env('HTTP_AUTHORIZATION' => 'Bearer wrong-token')).first).to eq(401)
+      expect(logged[:warn].join).to include('MCP token refused')
+      expect(logged.values.join).not_to include('wrong-token')
+    end
+  end
+
   describe 'non-MCP paths' do
     it 'passes through without consulting the authenticator' do
       status, = described_class.new(app, security_config).call('PATH_INFO' => '/other')

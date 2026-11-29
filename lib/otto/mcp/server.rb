@@ -313,26 +313,34 @@ class Otto
       # and normalizes PATH_INFO before the lookup: a configured trailing
       # slash ('/a/') or the root ('/') otherwise registers a key the lookup
       # can never hit, while Otto::MCP.endpoint_path? still claims the path.
-      def add_literal_route(verb, path, definition)
+      #
+      # With pattern: false the route is left out of the list the router
+      # matches as patterns, so only that exact path reaches it.
+      def add_literal_route(verb, path, definition, pattern: true)
         route      = Otto::Route.new(verb, path, definition)
         route.otto = @otto_instance
 
         key = verb.to_sym
-        @otto_instance.routes[key] ||= []
-        @otto_instance.routes[key] << route
+        if pattern
+          @otto_instance.routes[key] ||= []
+          @otto_instance.routes[key] << route
+        end
         @otto_instance.routes_literal[key] ||= {}
         @otto_instance.routes_literal[key][Otto::Utils.normalize_path(path)] = route
       end
 
-      # The metadata document sits at the well-known path followed by the
-      # endpoint path, which is where a client looks when the endpoint's
-      # resource URI has that path and the application is mounted at the root.
+      # The metadata document sits at the path of the URL the challenge
+      # names: the well-known path followed by the path of resource_uri. A
+      # client reaches it there when the application is mounted at the root
+      # of the origin in resource_uri. That path can have any character a URI
+      # path allows, so it is looked up as exactly that path and never
+      # compiled into a pattern.
       def add_protected_resource_metadata_route
         return unless @protected_resource_metadata
 
-        endpoint = Otto::Utils.normalize_path(@http_endpoint)
-        add_literal_route('GET', Auth::Challenge::WELL_KNOWN_PATH + (endpoint == '/' ? '' : endpoint),
-          'Otto::MCP::InternalHandler.protected_resource_metadata')
+        url = Auth::Challenge.metadata_url(@protected_resource_metadata['resource'])
+        add_literal_route('GET', URI.parse(url).path, 'Otto::MCP::InternalHandler.protected_resource_metadata',
+          pattern: false)
       end
 
       def build_authenticator(options)
@@ -341,7 +349,8 @@ class Otto
         Auth::BearerAuth.new(options[:authenticator],
           resource_uri: options[:resource_uri],
           authorization_servers: options[:authorization_servers],
-          challenge_scopes: options.fetch(:scopes_supported, []))
+          challenge_scopes: options.fetch(:scopes_supported, []),
+          implied_scopes: options.fetch(:implied_scopes, {}))
       end
 
       def build_protected_resource_metadata(options)

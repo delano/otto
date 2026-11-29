@@ -88,6 +88,7 @@ class Otto
                  resource_uri: %i[resource_uri mcp_resource_uri],
         authorization_servers: %i[authorization_servers mcp_authorization_servers],
              scopes_supported: %i[scopes_supported mcp_scopes_supported],
+               implied_scopes: %i[implied_scopes mcp_implied_scopes],
               allowed_origins: %i[allowed_origins mcp_allowed_origins],
          request_state_secret: %i[request_state_secret mcp_request_state_secret],
                   server_info: %i[server_info mcp_server_info],
@@ -135,6 +136,18 @@ class Otto
         allow_unauthenticated: false,
       }.freeze
 
+      # The limits per IP address when the endpoint also counts each
+      # verified caller, and the option is not given. They count every
+      # request before the caller is known, so callers whose client reaches
+      # the endpoint from one shared address share them. The request limit is
+      # five times the default request limit per caller, and tool calls are
+      # counted per caller and tenant only.
+      # @api private
+      PER_IP_DEFAULTS_WITH_CALLER_LIMITS = {
+        requests_per_minute: 600,
+           tools_per_minute: false,
+      }.freeze
+
       # +mcp_+-prefixed constructor keys that gate *whether* MCP is enabled
       # rather than configure the server. Otto.new reads them itself, so the
       # :constructor scope tolerates them (and never emits them). #enable_mcp!
@@ -174,6 +187,7 @@ class Otto
         reject_bare_extended_keys!(opts) if scope == :constructor
 
         canonical = OPTION_DEFAULTS.dup
+        given     = []
         (scope == :constructor ? CONSTRUCTOR_ALIASES : ALL_ALIASES).each do |key, key_aliases|
           supplied = key_aliases.select { |a| opts.key?(a) }
           next if supplied.empty?
@@ -182,11 +196,26 @@ class Otto
           raise_conflict!(key, supplied.map { |a| [a, opts[a]] }) if values.uniq.size > 1
 
           canonical[key] = coerce_option(key, values.first)
+          given << key
         end
 
+        apply_per_ip_defaults!(canonical, given)
         OptionRules.check!(canonical)
         canonical
       end
+
+      # An endpoint with an authenticator counts each verified caller unless
+      # caller_rate_limits is false, so its limits per IP address default to
+      # {PER_IP_DEFAULTS_WITH_CALLER_LIMITS}.
+      # @api private
+      def self.apply_per_ip_defaults!(canonical, given)
+        return if canonical[:authenticator].nil? || canonical[:caller_rate_limits] == false
+
+        PER_IP_DEFAULTS_WITH_CALLER_LIMITS.each do |key, value|
+          canonical[key] = value unless given.include?(key)
+        end
+      end
+      private_class_method :apply_per_ip_defaults!
 
       # Read the constructor-only gating keys (+mcp_enabled+, +mcp_http+,
       # +mcp_stdio+) with the same String/Symbol tolerance as {.normalize}.
@@ -299,19 +328,25 @@ class Otto
       private_class_method :reject_bare_extended_keys!
 
       # @api private
+      def self.positive_integer!(key, value, alternative = '')
+        return value if value.is_a?(Integer) && value.positive?
+
+        raise ArgumentError, "MCP #{key} must be a positive Integer#{alternative}, got #{value.inspect}"
+      end
+      private_class_method :positive_integer!
+
+      # @api private
       def self.coerce_option(key, value)
         case key
         when :auth_tokens
           coerce_auth_tokens!(value)
         when :enable_validation, :enable_rate_limiting, :allow_unauthenticated
           coerce_boolean!(key, value)
-        when :requests_per_minute, :tools_per_minute
-          unless value.is_a?(Integer) && value.positive?
-            raise ArgumentError,
-                  "MCP #{key} must be a positive Integer, got #{value.inspect}"
-          end
-
-          value
+        when :requests_per_minute
+          positive_integer!(key, value)
+        when :tools_per_minute
+          # false leaves tool calls out of the limits per IP address.
+          value == false ? value : positive_integer!(key, value, ' or false')
         when :http_endpoint
           unless value.is_a?(String) && value.start_with?('/')
             raise ArgumentError,

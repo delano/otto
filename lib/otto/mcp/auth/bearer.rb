@@ -98,11 +98,14 @@ class Otto
         # @param authorization_servers [Array<String>, nil] when given, a
         #   Context's issuer must be one of them, compared as exact strings
         # @param challenge_scopes [Array<String>]
-        def initialize(verifier, resource_uri: nil, authorization_servers: nil, challenge_scopes: [])
+        # @param implied_scopes [Hash{String => Array<String>}] each scope and
+        #   every scope it implies, closed under implication
+        def initialize(verifier, resource_uri: nil, authorization_servers: nil, challenge_scopes: [], implied_scopes: {})
           @verifier              = verifier
           @resource_uri          = resource_uri
           @authorization_servers = authorization_servers
           @challenge_scopes      = challenge_scopes
+          @implied_scopes        = implied_scopes
         end
 
         # @param env [Hash] Rack env
@@ -112,17 +115,17 @@ class Otto
         # @raise [Otto::MCP::AuthenticatorError] if the verifier raises
         def authenticate(env)
           token = self.class.token(env)
-          return nil unless token
+          return refused(env) unless token
 
           context = verify(token, env)
-          return nil unless context
+          return refused(env, 'MCP token refused by the authenticator') unless context
 
           unless context.is_a?(Context)
             raise TypeError,
                   "MCP authenticator must return an Otto::MCP::Auth::Context or nil, got #{context.class}"
           end
 
-          context if audience_accepted?(context, env) && issuer_accepted?(context, env)
+          with_implied_scopes(context) if audience_accepted?(context, env) && issuer_accepted?(context, env)
         end
 
         # @param env [Hash] Rack env
@@ -173,6 +176,15 @@ class Otto
           raise AuthenticatorError.new(e), cause: nil
         end
 
+        # The context's scopes, and every scope they imply. A handler reads
+        # the same scopes Otto checks.
+        def with_implied_scopes(context)
+          implied = context.scopes.flat_map { |scope| @implied_scopes.fetch(scope, []) } - context.scopes
+          return context if implied.empty?
+
+          Context.new(**context.to_h, scopes: context.scopes + implied.uniq)
+        end
+
         def audience_accepted?(context, env)
           return true if @resource_uri.nil? || context.issued_for?(@resource_uri)
 
@@ -190,6 +202,21 @@ class Otto
 
         def log_refusal(message, env, details)
           Otto.structured_log(:warn, message, Otto::LoggingHelpers.request_context(env).merge(details))
+        end
+
+        # A request with no Authorization header is how a client learns where
+        # to get a token, so it is logged at info. A header that is not a
+        # usable Bearer credential, and a token the authenticator refuses,
+        # are logged as warnings.
+        #
+        # @return [nil]
+        def refused(env, message = nil)
+          if message.nil? && !self.class.presented?(env)
+            Otto.structured_log(:info, 'MCP request has no bearer token', Otto::LoggingHelpers.request_context(env))
+          else
+            log_refusal(message || 'MCP bearer credential malformed', env, {})
+          end
+          nil
         end
       end
     end

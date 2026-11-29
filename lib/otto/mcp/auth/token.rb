@@ -25,11 +25,15 @@ class Otto
           @tokens = Otto::Core::RedactedInspect.secret(Array(tokens).to_set).freeze
         end
 
+        # A refusal is logged: a request with no token at info, since it can
+        # be a client finding out that the endpoint needs one, and a token
+        # that matches none as a warning.
         def authenticate(env)
           token = extract_token(env)
-          return false unless token
+          return refused(:info, 'MCP request has no token', env) unless token
+          return true if valid_token?(token)
 
-          valid_token?(token)
+          refused(:warn, 'MCP token refused', env)
         end
 
         private
@@ -47,6 +51,11 @@ class Otto
           @tokens.reduce(false) do |matched, token|
             Rack::Utils.secure_compare(token, candidate) || matched
           end
+        end
+
+        def refused(level, message, env)
+          Otto.structured_log(level, message, Otto::LoggingHelpers.request_context(env))
+          false
         end
 
         def extract_token(env)

@@ -181,9 +181,14 @@ class Otto
           request.ip if Otto::MCP.endpoint_path?(request.path_info, endpoint)
         end
 
-        # Tool calls are more expensive - 20 per minute by default
-        tool_calls_limit = config[:tool_calls_per_minute] || 20
-        max_body_bytes   = config[:mcp_max_body_bytes]
+        # Tool calls are more expensive - 20 per minute by default. An
+        # endpoint that counts tool calls per caller passes false, and has no
+        # tool call limit per IP address.
+        tool_calls_limit = config.fetch(:tool_calls_per_minute, nil)
+        return if tool_calls_limit == false
+
+        tool_calls_limit ||= 20
+        max_body_bytes     = config[:mcp_max_body_bytes]
 
         Rack::Attack.throttle(throttle_name('mcp_tool_calls', configured_endpoint),
                               limit: tool_calls_limit, period: 60) do |request|

@@ -169,7 +169,7 @@ RSpec.describe Otto::MCP::Audit do
     end
 
     it 'is one of OUTCOMES' do
-      expect(described_class::OUTCOMES).to eq(%w[ok tool_error invalid_arguments input_required refused_scope invalid_request failed])
+      expect(described_class::OUTCOMES).to eq(%w[ok tool_error invalid_arguments input_required refused_scope forbidden invalid_request failed])
     end
   end
 

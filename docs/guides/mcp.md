@@ -24,6 +24,8 @@ newer options add:
 - [Ask the person for input through a page](#ask-the-person-for-input-through-a-page):
   a tool that sends the person to a URL instead of taking a secret through
   the conversation.
+- [Audit log](#audit-log): one log line for every tool call and resource
+  read.
 
 ## Before you start
 
@@ -37,7 +39,8 @@ gem 'rack-attack', '~> 6.7'
 ```
 
 Mount `Rack::Attack` in the Rack application. Without it, the configured MCP
-rate limits are not enforced.
+rate limits per IP address are not enforced, and Otto logs a warning the first
+time a request reaches the endpoint without passing through it.
 
 ```ruby
 # config.ru
@@ -685,6 +688,9 @@ otto.enable_mcp!(
 | Every resource states `scopes:` | As for tools. |
 | No `MCP` or `TOOL` route lines | A route line has no place for schemas or scopes. Loading one raises `Otto::RouteDefinitionError`. Use `register_mcp_tool` and `register_mcp_resource`. |
 | Enabled before anything is registered | `enable_mcp!(hosted: true)` raises if a tool or resource is already registered, for example from a routes file loaded with `mcp_http: false`. |
+| A counter for the [caller rate limits](#limits-per-caller) | `rate_limit_counter:`, or a `Rack::Attack.cache` store. `caller_rate_limits: false` is refused. |
+| A [body limit](#request-body-size) | `max_body_bytes: false` is refused. |
+| Input request URLs are https, on a listed origin | A URL that is not https, or whose origin is not in `input_request_origins:`, fails the call. Without `input_request_origins:` every input request fails. An entry that is not https is refused at boot. |
 
 `output_schema: nil` and `scopes: nil` count as not stated. `output_schema:
 false` or `true`, and `scopes: false`, raise `ArgumentError` on every
@@ -781,8 +787,11 @@ reveal URL is a valid `uri`.
   instead of a disclosure, but a string member can still contain anything its
   schema allows. The message of an `Otto::MCP::ToolError`, and the message and
   URL of an input request, are not checked against the output schema.
-- An audit record of who called what. Otto logs refusals and failures, not
-  successful calls.
+- Quotas that are business rules, such as how many invitations a tenant may
+  send in a day. The [caller rate limits](#limits-per-caller) count requests,
+  not what they do.
+- Keeping the [audit log](#audit-log) where it is needed, or passing
+  `audit:` to write a record of your own.
 
 ## Ask the person for input through a page
 
@@ -902,10 +911,94 @@ from its own browser session, that the person who opened it is the subject
 the operation belongs to. A person other than the caller cannot be reached
 this way: the client opens the URL for whoever is using it.
 
+Otto checks what it can of the URL:
+
+- `InputRequired.url` raises `ArgumentError` for a URL with a user name or
+  password in it, such as `https://user:pass@example.com/`.
+- With `input_request_origins:` set, a URL whose origin is not in the list is
+  not sent. Each entry is `http://` or `https://`, a DNS name or an IP
+  address, and an optional port, with nothing after: no user name or
+  password, path, wildcard or trailing dot. Write an internationalized name
+  in its `xn--` form. Any other entry raises `ArgumentError` at boot, naming
+  the entry by its index. The comparison ignores case and a default port, so
+  `https://example.com:443` and `https://example.com` are the same origin. An
+  empty list refuses every input request.
+- On a hosted endpoint, a URL that is not https is not sent, and neither is
+  any URL while `input_request_origins:` is not set. The specification says
+  servers "**SHOULD** use HTTPS URLs for non-development environments."
+
+A URL that is not sent fails the call with a JSON-RPC internal error. Otto
+logs the code `input_request_url_refused` and the reason, never the URL.
+Whether the path or query contains personal data is for the application to
+check: Otto cannot tell.
+
 Under `2024-11-05` there is no way to ask for input in the middle of a call.
 A tool that returns an input request there produces a result with
 `isError: true` and the text
 `This tool needs a client that supports MCP 2026-07-28.`
+
+## Audit log
+
+Otto writes one line at `info` level for every `tools/call` and
+`resources/read`, under either revision, with the message `MCP call` and this
+entry, shown as the Hash it is:
+
+```ruby
+{
+  method: 'POST', path: '/mcp', ip: '203.0.113.0',
+  tool: 'get_delivery_status', outcome: 'ok', duration: 1840,
+  subject: 'cust_42', client_id: 'client_a', tenant: 'org_7', issuer: 'https://auth.example.com',
+}
+```
+
+With a logger that takes structured data, such as SemanticLogger, the entry is
+passed as data. Otherwise it is appended to the message as the Hash's
+`inspect`, whose spelling depends on the Ruby version.
+
+| Field | Meaning |
+| --- | --- |
+| `method`, `path`, `ip`, `country`, `user_agent` | As in Otto's other request logs. The IP is masked unless IP privacy is off. |
+| `tool` or `resource` | The tool name or resource URI when the endpoint registered it, and `[unregistered]` otherwise. |
+| `outcome` | What the call ended as. See below. |
+| `duration` | Microseconds from the start of the call to its response. |
+| `subject`, `client_id`, `tenant`, `issuer` | The verified caller, from the authenticator's context, or `nil` on an endpoint with no authenticator. |
+
+| Outcome | Meaning |
+| --- | --- |
+| `ok` | The tool or resource returned a result. |
+| `tool_error` | The handler raised `Otto::MCP::ToolError`. |
+| `invalid_arguments` | The arguments failed the input schema. The handler did not run. |
+| `input_required` | The handler asked for input. This includes a call refused because the client cannot open a URL. |
+| `refused_scope` | The caller lacks a scope. The handler did not run. |
+| `invalid_request` | The tool or resource is unknown, or the call's params or `requestState` were refused. No handler ran. |
+| `failed` | The handler raised, its result failed the output schema, or its input request could not be sent. |
+
+The entry never contains arguments, results, `requestState`, an input
+request's URL or message, or the token itself. A tool name or resource URI
+that the endpoint did not register is whatever the client sent, such as a
+secret link the model was given, so it is written as `[unregistered]`, with
+the outcome `invalid_request`. A request refused before the call starts, for
+example by authentication or by a [caller rate limit](#limits-per-caller), is
+logged as a warning and has no audit line. Lists and `server/discover` have
+none either.
+
+`audit:` takes an object that responds to `call(entry)`. Otto passes it the
+same entry, as a frozen Hash, after writing the line, with `[unregistered]` in
+the same places. Use it to write a record of your own:
+
+```ruby
+otto.enable_mcp!(
+  authenticator: verifier,
+  audit: ->(entry) { AuditRecords.create!(entry.slice(:tool, :outcome, :subject, :client_id, :tenant)) },
+)
+```
+
+When the callable raises, the response is unchanged and Otto logs
+`MCP audit callable failed` with the exception class and not its message. Like
+an authenticator, an `audit:` or `rate_limit_counter:` passed to `Otto.new` as
+`mcp_audit:` or `mcp_rate_limit_counter:` is frozen with the rest of the
+options at the first request. Give it no state that it changes afterwards, or
+pass it to `enable_mcp!`.
 
 ## Configuration reference
 
@@ -920,7 +1013,8 @@ dropped, since a dropped `authenticator:` or `hosted:` would leave the
 endpoint without the authentication it asked for. Keys may be Symbols or
 Strings. Providing two spellings of one option with different values raises
 `ArgumentError`, and the message shows `[REDACTED]` in place of tokens,
-`request_state_secret` and an authenticator.
+`request_state_secret`, an authenticator, a `rate_limit_counter` and an
+`audit` callable.
 
 | Option | Alias | Default | Effect |
 | --- | --- | --- | --- |
@@ -942,6 +1036,11 @@ Strings. Providing two spellings of one option with different values raises
 | `server_info` | `mcp_server_info` | Otto's name and version | Hash with `name` and `version`, and optionally `title`. |
 | `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
 | `cache_ttl_ms` | `mcp_cache_ttl_ms` | `0` | `ttlMs` of `server/discover` and list results. |
+| `caller_rate_limits` | `mcp_caller_rate_limits` | `{ requests_per_minute: 120, tool_calls_per_minute: 20 }` with an authenticator | Limits per verified caller, and optionally per tenant. `false` turns them off; hosted refuses it. See [Limits per caller](#limits-per-caller). |
+| `rate_limit_counter` | `mcp_rate_limit_counter` | the store of `Rack::Attack.cache` when it has one | Object that responds to `call(key, period_seconds)` and returns the new count. A failure refuses the request with `503`. Needs `authenticator`. |
+| `max_body_bytes` | `mcp_max_body_bytes` | `1048576` | Largest request body read. `false` turns the limit off; hosted refuses it. |
+| `audit` | `mcp_audit` | none | Object that responds to `call(entry)`, given each [audit](#audit-log) entry. |
+| `input_request_origins` | `mcp_input_request_origins` | none | Array of `http://` or `https://` origins, a host and an optional port, that an input request URL may point to. `[]` admits none. Needed on a hosted endpoint that sends input requests. |
 
 Limits must be positive integers. Endpoint paths must be strings beginning with
 `/`; tokens must be non-blank strings; and all flags must be exactly `true` or
@@ -963,17 +1062,133 @@ rejects unknown `mcp_`-prefixed options.
 
 ## Rate limiting and validation
 
-Rate limits use a rolling 60-second period. `tools_per_minute` is additional to
-`requests_per_minute`, not a replacement. The guards run in this order:
+Rate limits count in fixed 60-second periods. `tools_per_minute` is additional
+to `requests_per_minute`, not a replacement. The guards run in this order:
 
-1. Rate limiting
+1. Rate limiting per IP address, in `Rack::Attack`
 2. Origin validation, when the endpoint checks origins
-3. Authentication
-4. JSON-schema validation
+3. The [body limit](#request-body-size)
+4. Authentication
+5. The request [limits per caller](#limits-per-caller)
+6. JSON-schema validation
+7. The tool call limits per caller, once the body names `tools/call`
+
+Otto pins the Origin check and the body limit outside any middleware the
+application adds, whether before or after enabling MCP, so a body is never
+read past the limit, even by `enable_request_validation!`.
 
 Therefore, a malformed request without a valid token receives `401` instead of
 a validation response. Set either feature to `false` only when you accept the
 resulting exposure.
+
+### Limits per caller
+
+The limits per IP address cannot tell callers apart when many of them reach
+the endpoint from a few addresses, and they do not apply to a caller that
+changes address. An endpoint with an authenticator therefore also counts each
+verified caller. The specification lists "Rate limit tool invocations" among
+what servers **MUST** do in the
+[tool security considerations](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/server/tools.mdx).
+
+```ruby
+otto.enable_mcp!(
+  authenticator: verifier,
+  caller_rate_limits: { requests_per_minute: 120, tool_calls_per_minute: 20, tenant_tool_calls_per_minute: 200 },
+  rate_limit_counter: ->(key, period) { RateCounter.increment(key, expires_in: period) },
+)
+```
+
+| Limit | Counts |
+| --- | --- |
+| `requests_per_minute` | Every request of one caller. Default `120`. |
+| `tool_calls_per_minute` | The `tools/call` requests of one caller. Default `20`. |
+| `tenant_requests_per_minute` | Every request of the callers that share a tenant. Unset by default. |
+| `tenant_tool_calls_per_minute` | The `tools/call` requests of the callers that share a tenant. Unset by default. |
+
+- **The caller is the authenticator's.** A caller is the issuer, subject and
+  tenant of its `Otto::MCP::Auth::Context`, and a tenant is the issuer and
+  tenant. The client ID is left out: a client can choose its own, for example
+  by publishing a client ID metadata document, and one person with several
+  client IDs is one caller. The address, the headers and `clientInfo` do not
+  change which count a request goes to either. A caller whose context has no
+  tenant is not counted under a tenant.
+- **When.** The request limits are charged once a request has passed
+  authentication, before its body is read, so a request with the wrong content
+  type, a body that is not JSON or not UTF-8, a number that is not finite, or
+  an envelope that fails validation is counted too. The tool call limits are
+  charged once the body names `tools/call`, under either revision. A request
+  the authenticator refused is not counted.
+- **Refusal.** A request over a limit gets `429` with a `Retry-After` header
+  and the JSON-RPC error code `429`, with `retry_after`, `limit` and `period`
+  in `data`. A refusal by a request limit has no `id`, or a null one on an
+  endpoint that serves `2024-11-05`, since the body has not been read; one by
+  a tool call limit returns the request's `id`. Otto logs
+  `MCP call refused: caller rate limit` with the limit's name and the client
+  ID. No handler runs.
+- **Periods.** Each limit counts in fixed 60-second periods that start at
+  multiples of 60 seconds since the epoch, as `Rack::Attack` counts, and
+  `Retry-After` is the time left in the current one.
+- **Keys.** Each key names the endpoint path and the limit, and ends with an
+  HMAC-SHA-256 of the caller or tenant under a key derived from
+  `request_state_secret:`, so the store never contains a subject or tenant
+  name and cannot be searched for one. Without `request_state_secret:` the
+  digest is a plain SHA-256: a pseudonym that anyone who can read the store
+  and guess identifiers can reverse. A hosted endpoint always has the secret.
+- **A limit is applied in every process only when the count is shared.**
+  `rate_limit_counter:` takes an object that responds to
+  `call(key, period_seconds)`, increments the count for that key in the
+  current period, and returns the new count as an Integer, in one operation
+  of a store every process reads. Otto never reads a count apart from
+  incrementing it. Without `rate_limit_counter:`, Otto calls the `increment`
+  of `Rack::Attack.cache.store` itself, in the keys and periods
+  `Rack::Attack` uses, when `Rack::Attack` is loaded and its cache has a
+  store, or will have one from Otto's rate limiting `cache_store:`. The
+  store's `increment` must create a missing key and return the new count.
+- **A counter that fails refuses the request.** When the counter raises, or
+  returns anything but an Integer, the request gets `503` with
+  `Retry-After: 10` and the JSON-RPC error code `503`
+  (`Service Unavailable`), with the request's `id` when the body has been
+  read. Otto logs `MCP rate limit counter failed` with the exception class
+  and not its message, which can name the store's address. No handler runs,
+  on any endpoint. `Rack::Attack.cache.count` is not used because it counts
+  `1` when the store's `increment` answers `nil`, which the Redis and Dalli
+  proxies of rack-attack 6.8.0 do when the store cannot be reached, and the
+  limits would then stop applying without a sign.
+- **Without a counter.** Outside the hosted profile, an endpoint with an
+  authenticator and no counter logs a warning at boot and does not limit
+  callers. A hosted endpoint without one does not boot.
+- **Off.** `caller_rate_limits: false` turns the limits off without the
+  warning. A hosted endpoint refuses it. An endpoint with static tokens or
+  without authentication has no verified caller and no limits per caller.
+
+The limits count requests, not what they do. A tenant's quota of invitations
+or deliveries is a business rule for the application.
+
+### Request body size
+
+`max_body_bytes:` is the largest request body the endpoint reads, by default
+1 MiB (`1048576`). A request whose `Content-Length` is larger gets `413` before
+its body is read. A request with no `Content-Length`, such as a chunked one,
+is read up to one byte past the limit and gets `413` when there is more. The
+check runs before authentication, so a caller without a token cannot make the
+endpoint read more either. The `413` has the JSON-RPC error code `413`
+(`Content Too Large`) and no `id`, or a null `id` on an endpoint that serves
+`2024-11-05`, and Otto logs `MCP request body too large`.
+
+The `tools/call` throttle in `Rack::Attack` runs before Otto. It reads at most
+one byte past the limit to find the method, and does not parse or count a
+longer body. The body is read once, by whichever of the two comes first, and
+put back as a rewindable buffer for everything after it, since Rack 3 does
+not require `rack.input` to rewind. A body the throttle found too long is refused
+with `413` by the body limit.
+
+`max_body_bytes: false` turns the limit off. A hosted endpoint refuses it. A
+limit at the proxy in front of the application still saves the connection
+and the transfer.
+
+An invalid-arguments result names each violation without its value, and each
+is cut to 256 characters, since a violation can name a property the caller
+chose.
 
 MCP guards match the configured endpoint exactly, using Otto's normalized path.
 A sibling such as `/admin` beside an endpoint at `/a` is not challenged,
@@ -1018,7 +1233,11 @@ Responses that are the same under both revisions:
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | Invalid arguments for a declared tool, or `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
-| MCP rate limit exceeded | `429`, `-32000` unless general Otto rate limiting overrides the response body |
+| Input request URL not sent | `500`, `-32603`; the reason is logged, the URL is not |
+| Request body larger than `max_body_bytes` | `413`, `413` (`Content Too Large`) |
+| MCP rate limit per IP address exceeded | `429`, `-32000` unless general Otto rate limiting overrides the response body |
+| Caller rate limit exceeded | `429`, `429`, and a `Retry-After` header |
+| The caller rate limit counter fails | `503`, `503` (`Service Unavailable`), and `Retry-After: 10` |
 
 Responses that differ:
 
@@ -1033,14 +1252,14 @@ Responses that differ:
 | `requestState` not issued for this caller and call | not applicable | `400`, `-32602` |
 | `GET` or `DELETE`, on an endpoint that serves the revision | `404` | `405` |
 
-The JSON-RPC codes `401` and `403` are Otto's own. They mirror the HTTP status
+The JSON-RPC codes `401`, `403`, `413`, `429` and `503` are Otto's own. They mirror the HTTP status
 and are outside the range JSON-RPC reserves, which is where the
 [specification's error code policy](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/basic/index.mdx)
 asks for new codes: "New error codes for purposes not defined by this
 specification **SHOULD** be allocated outside the JSON-RPC reserved range
 (`-32768` to `-32000`)". A client acts on the HTTP status and the
-`WWW-Authenticate` header. The static-token `401` and the rate limiter's `429`
-predate that policy and keep `-32000`.
+`WWW-Authenticate` header. The static-token `401` and the `429` of the limits
+per IP address predate that policy and keep `-32000`.
 
 Otto provides HTTP transport only. It does not implement an stdio transport.
 See [Not implemented](#not-implemented) for the parts of `2026-07-28` it

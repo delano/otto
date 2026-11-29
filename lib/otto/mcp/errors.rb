@@ -12,10 +12,13 @@ class Otto
     # the HTTP status of the response they travel in. Clients act on the HTTP
     # status and the WWW-Authenticate header; the code is for diagnostics.
     #
-    # A static-token endpoint's 401 and the rate limiter's 429 predate these
+    # A static-token endpoint's 401 and the IP rate limiter's 429 predate these
     # and keep -32000.
-    UNAUTHORIZED = 401
-    FORBIDDEN    = 403
+    UNAUTHORIZED        = 401
+    FORBIDDEN           = 403
+    CONTENT_TOO_LARGE   = 413
+    TOO_MANY_REQUESTS   = 429
+    SERVICE_UNAVAILABLE = 503
 
     # Raised by {Otto::MCP::Registry#call_tool} when the requested tool name is
     # not registered. Distinct from a tool that exists but fails during
@@ -81,5 +84,18 @@ class Otto
     # deliver safely, such as a URL elicitation with no verified caller to
     # bind it to.
     class InputRequestError < StandardError; end
+
+    # Raised when the URL of an input request is one the endpoint does not
+    # send: not https on a hosted endpoint, or outside +input_request_origins+.
+    class InputRequestURLError < InputRequestError
+      # @return [String] why the URL was refused, without the URL
+      attr_reader :reason
+
+      # @param reason [String]
+      def initialize(reason)
+        @reason = reason
+        super("MCP input request URL refused: #{reason}")
+      end
+    end
   end
 end

@@ -28,7 +28,8 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
   let(:hosted_options) do
     { hosted: true, http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
       authorization_servers: ['https://auth.example.com'], scopes_supported: %w[handoff:read],
-      request_state_secret: 'request-state-secret-0123456789abcdef', enable_rate_limiting: false }
+      request_state_secret: 'request-state-secret-0123456789abcdef', enable_rate_limiting: false,
+      rate_limit_counter: MCPTestCounter.new, input_request_origins: ['https://example.com'] }
   end
   let(:otto) { build_hosted }
 
@@ -97,6 +98,7 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
     it 'can be enabled from Otto.new with the mcp_ spellings' do
       app = Otto.new(nil, mcp_enabled: true, mcp_hosted: true, mcp_endpoint: '/mcp', mcp_authenticator: authenticator,
         mcp_resource_uri: resource_uri, mcp_authorization_servers: ['https://auth.example.com'], mcp_rate_limiting: false,
+        mcp_rate_limit_counter: MCPTestCounter.new,
         mcp_request_state_secret: 'request-state-secret-0123456789abcdef')
 
       expect(app.mcp_server).to be_hosted

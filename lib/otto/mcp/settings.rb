@@ -6,8 +6,12 @@ class Otto
   module MCP
     # What the protocol handler needs to know about how its endpoint was
     # enabled. Built once by {Otto::MCP::Server#enable!} and never changed.
+    #
+    # +caller_limiter+ is an {Otto::MCP::CallerLimiter} or nil, +audit+ the
+    # endpoint's +audit:+ callable or nil, and +input_request_origins+ the
+    # origins an input request URL may point to, or nil when none were given.
     Settings = Data.define(:protocol_versions, :hosted, :auth, :server_info, :instructions, :cache_ttl_ms,
-      :request_state, :http_endpoint) do
+      :request_state, :http_endpoint, :caller_limiter, :audit, :input_request_origins) do
       # @return [Otto::MCP::Settings] an endpoint that speaks 2024-11-05 only
       #   and has no authenticator: what Otto served before these settings
       #   existed
@@ -20,7 +24,10 @@ class Otto
           instructions: nil,
           cache_ttl_ms: 0,
           request_state: nil,
-          http_endpoint: '/_mcp'
+          http_endpoint: '/_mcp',
+          caller_limiter: nil,
+          audit: nil,
+          input_request_origins: nil
         )
       end
 

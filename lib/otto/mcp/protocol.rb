@@ -5,6 +5,7 @@
 require 'json'
 require 'securerandom'
 
+require_relative 'audit'
 require_relative 'auth/bearer'
 require_relative 'call'
 require_relative 'errors'
@@ -27,6 +28,7 @@ class Otto
     #   -32002   Tool not found          404
     #   -32603   Internal error          500
     #   -32099..-32000  server errors    500
+    #   429      Caller rate limit       429
     #
     # Protocol-level faults (a malformed or unsupported payload against a valid
     # endpoint) are 400, including method-not-found: 404 there would conflate a
@@ -99,6 +101,12 @@ class Otto
         rescue JSON::ParserError
           return error_response(nil, -32_700, 'Parse error', 'Invalid JSON')
         end
+
+        # The request limits were charged before the body was read. Once the
+        # body names tools/call, under either revision, so are the tool call
+        # limits.
+        limited = @settings.caller_limiter&.charge_tool_call(env, caller_in(env), data)
+        return limited if limited
 
         return Modern.new(self).call(data, env) if modern_request?(data, env)
 
@@ -196,11 +204,11 @@ class Otto
         when 'resources/list'
           handle_resources_list(data, env)
         when 'resources/read'
-          handle_resources_read(data, env)
+          audited(env, Audit.target(@registry, :resource, data.dig('params', 'uri'))) { handle_resources_read(data, env) }
         when 'tools/list'
           handle_tools_list(data, env)
         when 'tools/call'
-          handle_tools_call(data, env)
+          audited(env, Audit.target(@registry, :tool, data.dig('params', 'name'))) { handle_tools_call(data, env) }
         else
           error_response(data['id'], -32_601, 'Method not found', "Unknown method: #{data['method']}")
         end
@@ -237,27 +245,30 @@ class Otto
         success_response(data['id'], { resources: resources })
       end
 
-      def handle_resources_read(data, env)
-        params = data['params'] || {}
-        uri    = params['uri']
+      # Writes the audit line of one tools/call or resources/read. The block
+      # returns the Rack response and the outcome.
+      def audited(env, target, &)
+        Audit.around(env, caller_in(env), target, @settings.audit, &)
+      end
 
-        return error_response(data['id'], -32_602, 'Invalid params', 'Missing uri parameter') unless uri
+      def handle_resources_read(data, env)
+        id  = data['id']
+        uri = (data['params'] || {})['uri']
+        return [error_response(id, -32_602, 'Invalid params', 'Missing uri parameter'), 'invalid_request'] unless uri
 
         begin
           env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
           resource          = @registry.read_resource(uri, env)
         rescue InsufficientScopeError => e
-          return insufficient_scope_response(data['id'], e, env, resource: uri)
+          return [insufficient_scope_response(id, e, env, resource: uri), 'refused_scope']
         rescue StandardError => e
           log_failure('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
-          return error_response(data['id'], -32_603, 'Internal error', 'Resource read failed')
+          return [error_response(id, -32_603, 'Internal error', 'Resource read failed'), 'failed']
         end
 
-        if resource
-          success_response(data['id'], resource)
-        else
-          error_response(data['id'], -32_001, 'Resource not found', "Resource not found: #{uri}")
-        end
+        return [success_response(id, resource), 'ok'] if resource
+
+        [error_response(id, -32_001, 'Resource not found', "Resource not found: #{uri}"), 'invalid_request']
       end
 
       def handle_tools_list(data, env)
@@ -266,26 +277,24 @@ class Otto
       end
 
       def handle_tools_call(data, env)
+        id        = data['id']
         params    = data['params'] || {}
         name      = params['name']
         arguments = params['arguments'] || {}
+        return [error_response(id, -32_602, 'Invalid params', 'Missing name parameter'), 'invalid_request'] unless name
 
-        return error_response(data['id'], -32_602, 'Invalid params', 'Missing name parameter') unless name
-
-        begin
-          env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
-          result            = @registry.call_tool(name, arguments, env)
-          result            = INPUT_REQUEST_UNSUPPORTED if result.is_a?(InputRequired)
-          success_response(data['id'], result)
-        rescue Otto::MCP::ToolNotFoundError => e
-          error_response(data['id'], -32_002, 'Tool not found', e.message)
-        rescue InsufficientScopeError => e
-          insufficient_scope_response(data['id'], e, env, tool: name)
-        rescue StandardError => e
-          code = e.is_a?(OutputValidationError) ? 'tool_output_invalid' : 'tool_failed'
-          log_failure('MCP tool call failed', env, e, code: code, tool: name)
-          error_response(data['id'], -32_603, 'Internal error', 'Tool execution failed')
-        end
+        env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
+        result, outcome   = @registry.invoke_tool(name, arguments, env)
+        result            = INPUT_REQUEST_UNSUPPORTED if result.is_a?(InputRequired)
+        [success_response(id, result), outcome]
+      rescue Otto::MCP::ToolNotFoundError => e
+        [error_response(id, -32_002, 'Tool not found', e.message), 'invalid_request']
+      rescue InsufficientScopeError => e
+        [insufficient_scope_response(id, e, env, tool: name), 'refused_scope']
+      rescue StandardError => e
+        code = e.is_a?(OutputValidationError) ? 'tool_output_invalid' : 'tool_failed'
+        log_failure('MCP tool call failed', env, e, code: code, tool: name)
+        [error_response(id, -32_603, 'Internal error', 'Tool execution failed'), 'failed']
       end
 
       # 2024-11-05 has no way to ask the client for input in the middle of a

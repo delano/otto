@@ -76,8 +76,13 @@ class Otto
       # that the person who opened it is the caller the request was issued
       # to.
       #
+      # A URL with a user name or password in it is refused here. An endpoint
+      # also checks the URL when it sends the request: against
+      # +input_request_origins:+ when that is set, and on a hosted endpoint
+      # for https.
+      #
       # @param key [String] names this request in the client's response
-      # @param url [String] absolute http or https URL
+      # @param url [String] absolute http or https URL, with no userinfo
       # @param message [String] tells the person why the page is needed
       # @param state [Hash, nil] JSON values returned to the handler as
       #   {Call#state} on the retry. Otto encrypts it and binds it to the
@@ -90,6 +95,7 @@ class Otto
         raise ArgumentError, 'MCP input request key must be a non-blank String' unless text?(key)
         raise ArgumentError, 'MCP input request message must be a non-blank String' unless text?(message)
         raise ArgumentError, 'MCP input request url must be an absolute http or https URL' unless http_url?(url)
+        raise ArgumentError, 'MCP input request url must not contain a user name or password' if userinfo?(url)
         raise ArgumentError, 'MCP input request state must be a Hash or nil' unless state.nil? || state.is_a?(Hash)
 
         fits = state.nil? || JSON.generate(state).bytesize <= self::MAX_STATE_BYTES
@@ -119,9 +125,61 @@ class Otto
       end
       private_class_method :http_url?
 
+      # Anything before an @ in the authority, including an empty user name,
+      # which URI does not report as userinfo.
+      # @api private
+      def self.userinfo?(url)
+        !URI.parse(url).userinfo.nil? || url.match?(%r{\A[^:/?#]+://[^/?#]*@})
+      end
+      private_class_method :userinfo?
+
+      # The origin of a URL as an endpoint compares it with
+      # +input_request_origins+: scheme and host in lower case, and the port
+      # only when it is not the scheme's default.
+      #
+      # @param url [String, URI::Generic]
+      # @return [String]
+      # @api private
+      def self.origin(url)
+        uri  = url.is_a?(URI::Generic) ? url : URI.parse(url)
+        port = ":#{uri.port}" if uri.port && uri.port != uri.default_port
+        "#{uri.scheme}://#{uri.host}#{port}".downcase
+      end
+
       # @return [Hash] the client capability every request in this answer needs
       def required_capabilities
         { 'elicitation' => { 'url' => {} } }
+      end
+
+      # Why an endpoint does not send this answer, or nil when it does. A
+      # request from {.url} passed the first two checks already. A hosted
+      # endpoint sends https URLs only, and only to the origins in
+      # +input_request_origins+.
+      #
+      # @param hosted [Boolean]
+      # @param origins [Array<String>, nil] the endpoint's
+      #   +input_request_origins+
+      # @return [String, nil] the reason, without the URL
+      # @api private
+      def url_refusal(hosted:, origins:)
+        requests.each_value do |request|
+          reason = self.class.url_refusal(request.dig('params', 'url'), hosted: hosted, origins: origins)
+          return reason if reason
+        end
+        nil
+      end
+
+      # @api private
+      def self.url_refusal(url, hosted:, origins:)
+        uri = url.is_a?(String) ? URI.parse(url) : nil
+        return 'not an absolute http or https URL' unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        return 'contains a user name or password' if userinfo?(url)
+        return 'not https' if hosted && uri.scheme != 'https'
+        return 'input_request_origins is not set' if hosted && origins.nil?
+
+        'origin not in input_request_origins' if origins && !origins.include?(origin(uri))
+      rescue URI::InvalidURIError
+        'not an absolute http or https URL'
       end
     end
 

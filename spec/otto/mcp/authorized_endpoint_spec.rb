@@ -501,13 +501,17 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
       )
     end
 
+    def greeting_schema
+      { type: 'object', properties: { greeting: { type: 'string' }, subject: { type: 'string' } } }
+    end
+
     def greeter(tokens, resource, greeting)
       create_minimal_otto.tap do |app|
         app.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', enable_rate_limiting: false, resource_uri: resource,
           authorization_servers: ['https://auth.example.com'],
           authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, **found) })
         app.register_mcp_tool('greet', description: 'Greet.', input_schema: { type: 'object' },
-          output_schema: { type: 'object' }, scopes: %w[greet]) do |_arguments, env|
+          output_schema: greeting_schema, scopes: %w[greet]) do |_arguments, env|
           { greeting: greeting, subject: env['otto.mcp.auth'].subject }
         end
       end

@@ -114,8 +114,49 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
       expect(app.mcp_server).not_to be_enabled
     end
 
+    describe 'an output schema' do
+      let(:leaky) do
+        { type: 'object', additionalProperties: false,
+          properties: { state: { type: 'string' }, receipt: { type: 'object', properties: { id: { type: 'string' } } } } }
+      end
+
+      it 'is refused when a place in it can match members it does not describe, naming the JSON pointer' do
+        expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: leaky) }
+          .to raise_error(ArgumentError, 'MCP tool t on a hosted endpoint must describe every member of its result in output_schema: ' \
+                                         '#/properties/receipt can match an object and states neither additionalProperties nor ' \
+                                         'unevaluatedProperties. A stated additionalProperties: true or items: true is accepted.')
+        expect(otto.mcp_server.protocol.registry.list_tools).to be_empty
+      end
+
+      it 'is refused when it is empty' do
+        expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: {}) }
+          .to raise_error(ArgumentError, /# can match an object .*; # can match an array/)
+      end
+
+      it 'is refused in the same way when the tool is handed straight to the registry' do
+        tool = Otto::MCP::Tool.new(name: 't', handler: ->(_a, _e) {}, **definition, output_schema: leaky)
+
+        expect { otto.mcp_server.protocol.registry.add_tool(tool) }.to raise_error(ArgumentError, %r{#/properties/receipt})
+      end
+
+      it 'is accepted with a stated additionalProperties: true' do
+        stated = leaky.merge(properties: leaky[:properties].merge(receipt: { type: 'object', additionalProperties: true }))
+
+        expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: stated) }.not_to raise_error
+      end
+
+      # The root is closed for every declared tool, so a bare object root
+      # describes every member: it has none.
+      it 'is accepted as a bare object root, which Otto closes' do
+        otto.register_mcp_tool('t', ->(_a, _e) { { leaked: 'x' } }, **definition)
+
+        expect(call('tools/call', { 'name' => 't' })[0]).to eq(500)
+      end
+    end
+
     it 'accepts scopes: [] as an explicit statement that any authenticated caller may use the tool' do
-      otto.register_mcp_tool('whoami', ->(_a, env) { { subject: env['otto.mcp.auth'].subject } }, **definition)
+      otto.register_mcp_tool('whoami', ->(_a, env) { { subject: env['otto.mcp.auth'].subject } }, **definition,
+        output_schema: { type: 'object', properties: { subject: { type: 'string' } } })
 
       expect(call('tools/call', { 'name' => 'whoami' }, token: 'token-reader')[2].dig('result', 'structuredContent'))
         .to eq('subject' => 'cust_reader')

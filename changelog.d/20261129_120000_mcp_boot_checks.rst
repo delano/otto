@@ -1,0 +1,41 @@
+Changed
+-------
+
+- ``register_mcp_tool`` adds ``additionalProperties: false`` to an
+  ``output_schema:`` whose root type is or includes ``object`` and which
+  states neither ``additionalProperties`` nor ``unevaluatedProperties``, as it
+  does for ``input_schema:``. A handler that returns a member the root does
+  not name fails the call instead of sending the member to the client. An
+  input schema that states ``unevaluatedProperties`` at its root no longer
+  has ``additionalProperties: false`` added.
+
+- ``annotations:`` on ``register_mcp_tool`` accepts only ``title`` (a String)
+  and ``readOnlyHint``, ``destructiveHint``, ``idempotentHint`` and
+  ``openWorldHint`` (each ``true`` or ``false``). Any other key or type raises
+  ``ArgumentError``.
+
+Security
+--------
+
+- On a ``hosted: true`` MCP endpoint, ``register_mcp_tool`` raises
+  ``ArgumentError`` for an output schema with a place where a conforming
+  result could have members the schema does not describe: a subschema that
+  can match an object and states neither ``additionalProperties`` nor
+  ``unevaluatedProperties``, one that can match an array and states neither
+  ``items`` nor ``unevaluatedItems``, or ``true``. The message names each
+  place by its JSON pointer. A stated ``true`` for one of those keywords is
+  accepted. A schema in a dialect other than JSON Schema 2020-12 is refused.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` describes closed output schemas and the annotation
+  keys.
+
+AI Assistance
+-------------
+
+- The boot and registration checks were designed and implemented with AI
+  assistance, from a review of the MCP security gap analysis against the
+  specification text at commit ``bd5bc16`` of
+  modelcontextprotocol/modelcontextprotocol.

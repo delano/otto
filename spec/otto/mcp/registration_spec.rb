@@ -33,6 +33,13 @@ RSpec.describe Otto::MCP::Registration do
       expect { otto.register_mcp_tool('echo', ->(_a, _e) {}, **definition) }.not_to raise_error
     end
 
+    it 'accepts an output schema with nested places left open on an endpoint that is not hosted' do
+      nested = { type: 'object', properties: { meta: { type: 'object' } } }
+
+      expect(otto.register_mcp_tool('echo', ->(_a, _e) {}, **definition, output_schema: nested).output_schema)
+        .to include('additionalProperties' => false, 'properties' => { 'meta' => { 'type' => 'object' } })
+    end
+
     it 'refuses a name that is taken, by a declared tool or by a route line' do
       otto.register_mcp_tool('echo', ->(_a, _e) {}, **definition)
       registry.register_tool('legacy', 'Legacy', {}, 'TestMCPTool.echo')

@@ -213,17 +213,19 @@ String that names a class method, such as `'AppMCP.create_user'`. It receives
 | --- | --- | --- |
 | `description:` | yes | Shown to the client and the model. |
 | `input_schema:` | yes | JSON Schema for `arguments`. Its root `type` must be `object`. |
-| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value. |
+| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value. On a hosted endpoint it must [describe every member](#closed-output-schemas). |
 | `scopes:` | on a hosted endpoint | Scopes a caller must have. See [scopes](#require-scopes-for-a-tool-or-resource). |
 | `title:` | no | Display name. |
-| `annotations:` | no | Behavior hints such as `readOnlyHint`, passed to the client unchanged. |
+| `annotations:` | no | `title` (a String) and the hints `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (each `true` or `false`), passed to the client. |
 
 A tool name is 1 to 128 letters, digits, underscores, hyphens and dots, and a
 name can be registered once. A definition that Otto cannot enforce raises
 `ArgumentError` at registration: an invalid JSON Schema, a `$ref` that does
 not resolve inside the schema, a `$ref` to a network address, or an
 `x-mcp-header` annotation. Otto does not fetch remote schemas and does not
-implement the `Mcp-Param-*` request headers.
+implement the `Mcp-Param-*` request headers. `annotations:` with any other key,
+or with a value of another type, also raises `ArgumentError`. Otto checks the
+keys and types of the hints, not whether they describe the handler.
 
 A declared tool cannot be replaced, and neither can a resource that requires
 scopes. A `TOOL` or `MCP` route line that names one raises
@@ -233,10 +235,10 @@ cannot drop the schemas or scopes of an earlier one.
 On every call to a declared tool:
 
 1. **Arguments are checked against `input_schema` before the handler runs.**
-   When the schema does not set `additionalProperties` at its root, Otto adds
-   `additionalProperties: false` and advertises the schema that way, so an
-   argument the schema does not name is refused. Set `additionalProperties:
-   true` to accept other arguments. A call with invalid arguments returns a
+   When the root states neither `additionalProperties` nor
+   `unevaluatedProperties`, Otto adds `additionalProperties: false` and
+   advertises the schema that way, so an argument the schema does not name is
+   refused. Set `additionalProperties: true` to accept other arguments. A call with invalid arguments returns a
    tool result with `isError: true` whose text names each location and rule,
    and never a value:
 
@@ -247,7 +249,10 @@ On every call to a declared tool:
 2. **With an `output_schema`, the return value is checked before it is sent.**
    Otto converts the value to JSON types and returns it as `structuredContent`
    and as a text block that contains the same JSON. A value that does not
-   conform is never sent. The client receives a JSON-RPC internal error, and
+   conform is never sent. An output schema whose root `type` is or includes
+   `object` is closed the same way as an input schema, so a handler that
+   returns a member the root does not name fails the check. Only the root is
+   closed: state `additionalProperties: false` on each nested object. The client receives a JSON-RPC internal error, and
    Otto logs the code `tool_output_invalid` with the failed keyword and its
    location in the schema.
 
@@ -642,13 +647,51 @@ otto.enable_mcp!(
 | `authenticator:` | Every request has a verified caller. `auth_tokens:` and `allow_unauthenticated: true` are refused. |
 | `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint, and a client must be able to find where to get one. |
 | `2026-07-28` only | `protocol_versions` defaults to it, and a list that includes `2024-11-05` is refused. |
-| Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. Otto does not close an output schema: it admits any property the schema does not forbid, so state `additionalProperties: false` on each object a tool returns. `scopes: []` states that any authenticated caller may use the tool. |
+| Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. `scopes: []` states that any authenticated caller may use the tool. |
+| Every output schema describes every member | A result cannot carry a member the schema does not describe. See [closed output schemas](#closed-output-schemas). |
 | Every resource states `scopes:` | As for tools. |
 | No `MCP` or `TOOL` route lines | A route line has no place for schemas or scopes. Loading one raises `Otto::RouteDefinitionError`. Use `register_mcp_tool` and `register_mcp_resource`. |
 | Enabled before anything is registered | `enable_mcp!(hosted: true)` raises if a tool or resource is already registered, for example from a routes file loaded with `mcp_http: false`. |
 
 `output_schema: nil` and `scopes: nil` count as not stated. The registry of a
 hosted endpoint applies the same rules to anything handed to it directly.
+
+### Closed output schemas
+
+On a hosted endpoint, `register_mcp_tool` raises `ArgumentError` for an output
+schema with a place where a conforming result could have members the schema
+does not describe. The message names each such place by its JSON pointer:
+
+```text
+MCP tool get_delivery_status on a hosted endpoint must describe every member of its result in output_schema: #/properties/receipt can match an object and states neither additionalProperties nor unevaluatedProperties. A stated additionalProperties: true or items: true is accepted.
+```
+
+A place is open when it is:
+
+- a subschema that can match an object and states neither
+  `additionalProperties` nor `unevaluatedProperties`;
+- a subschema that can match an array and states neither `items` nor
+  `unevaluatedItems`;
+- `true`, or a subschema such as `{}` or `{ format: 'date-time' }` that has no
+  `type` and so can match an object or an array.
+
+A subschema with `enum` or `const`, or with a `type` that excludes objects and
+arrays, is closed. Stating `true` for one of the four keywords above is
+accepted as a choice the schema makes.
+
+Otto checks the subschemas under `properties`, `patternProperties`,
+`additionalProperties`, `unevaluatedProperties`, `items`, `prefixItems`,
+`unevaluatedItems`, `$defs` and `definitions`. A subschema under `allOf`,
+`anyOf`, `oneOf`, `then`, `else` or `dependentSchemas` applies to the same
+value as its parent, so it need not close what the parent closes, and a parent
+with one of those keywords or a `$ref` leaves the closing to them. `if`, `not`,
+`contains` and `propertyNames` only narrow what a value may be and are not
+checked. A schema that declares a `$schema` other than JSON Schema 2020-12 is
+refused, since its keywords can mean something else.
+
+A closed schema still admits any string where a string is allowed. To keep a
+key or a URL out of a string member, give it an `enum`, a `pattern` or a
+`format`.
 
 ### What remains the application's work
 
@@ -657,10 +700,11 @@ hosted endpoint applies the same rules to anything handed to it directly.
   ownership.
 - The page behind a URL input request, including the check that the person
   who opened it is the caller it was issued to.
-- Keeping secrets and handles that grant access out of tool results. An output
-  schema with `additionalProperties: false` turns a handler that returns more
-  than intended into an error instead of a disclosure, but only for the
-  fields the schema describes.
+- Keeping secrets and handles that grant access out of tool results. A closed
+  output schema turns a handler that returns an extra member into an error
+  instead of a disclosure, but a string member can still contain anything its
+  schema allows. The message of an `Otto::MCP::ToolError`, and the message and
+  URL of an input request, are not checked against the output schema.
 - An audit record of who called what. Otto logs refusals and failures, not
   successful calls.
 

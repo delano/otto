@@ -8,17 +8,18 @@ MCP is opt-in. It can invoke the handlers that you register, so require
 authentication before exposing the endpoint outside a trusted local
 environment.
 
-An endpoint serves MCP revision `2024-11-05` unless `protocol_versions` selects
-another. The first half of this guide describes that default, which is what
-Otto served before the option existed. The second half describes what the
-newer options add:
+An endpoint serves MCP revision `2026-07-28` unless `protocol_versions` selects
+another, and serves `2024-11-05` only when that option names it. The first
+half of this guide describes static tokens and route-file declarations, which
+work under both revisions, and its request examples use `2024-11-05`. The
+second half describes what the newer options add:
 
 - [Declare a tool in Ruby](#declare-a-tool-in-ruby): schemas that Otto
   enforces on every call.
 - [Authenticate callers with an authenticator](#authenticate-callers-with-an-authenticator):
   a verified caller and per-tool scopes.
-- [Serve MCP 2026-07-28](#serve-mcp-2026-07-28): the revision without an
-  `initialize` handshake.
+- [Serve MCP 2026-07-28](#serve-mcp-2026-07-28): the default revision, which
+  has no `initialize` handshake.
 - [Hosted endpoints](#hosted-endpoints): one option that refuses to boot
   without the settings a public endpoint needs.
 - [Ask the person for input through a page](#ask-the-person-for-input-through-a-page):
@@ -289,7 +290,9 @@ Rack `env`. A URI can be registered this way once.
 
 ## Call the endpoint
 
-This section shows requests under `2024-11-05`. For `2026-07-28`, see
+This section shows requests under `2024-11-05`, to an endpoint enabled with
+`protocol_versions: '2024-11-05'` (`mcp_protocol_versions:` on `Otto.new`).
+For `2026-07-28`, the default, see
 [Serve MCP 2026-07-28](#serve-mcp-2026-07-28).
 
 Every request must be a JSON-RPC 2.0 `POST` with
@@ -355,14 +358,15 @@ raises `ArgumentError`.
 
 `auth_tokens:` accepts a string or an array of strings. The endpoint accepts a
 request when the token matches any configured token. Missing, malformed, or
-unknown credentials return HTTP `401` and this JSON-RPC error:
+unknown credentials return HTTP `401` and the JSON-RPC error code `401`. An
+endpoint that serves `2024-11-05` sends this body:
 
 ```json
-{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unauthorized","data":"Valid token required"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":401,"message":"Unauthorized","data":"Valid token required"}}
 ```
 
-An endpoint that serves only `2026-07-28` sends the same body without the
-`id` member.
+An endpoint that serves only `2026-07-28`, as one does by default, sends the
+same body without the `id` member.
 
 Once the token is checked, Otto removes the `Authorization` and `X-MCP-Token`
 headers from the request's env, whatever the outcome, so handlers, error
@@ -538,13 +542,17 @@ Hash.
 
 ## Serve MCP 2026-07-28
 
-`protocol_versions` selects the revisions an endpoint serves:
+An endpoint serves `2026-07-28` unless `protocol_versions` selects other
+revisions. `2024-11-05` is served only when that option names it:
 
 ```ruby
-otto.enable_mcp!(protocol_versions: '2026-07-28', authenticator: verifier)
+otto.enable_mcp!(authenticator: verifier) # 2026-07-28
 
 # or both, while clients migrate
 otto.enable_mcp!(protocol_versions: %w[2026-07-28 2024-11-05], auth_tokens: [ENV.fetch('MCP_TOKEN')])
+
+# or 2024-11-05 alone
+otto.enable_mcp!(protocol_versions: '2024-11-05', auth_tokens: [ENV.fetch('MCP_TOKEN')])
 ```
 
 Under `2026-07-28` there is no `initialize` request and no session. Every
@@ -599,7 +607,8 @@ What Otto does for a request under this revision:
   the `error_id` of the log entry in `data.error_id`.
 - **GET and DELETE** on the endpoint get `405`.
 - **Origin.** A request with an `Origin` header gets `403` unless the origin
-  is listed in `allowed_origins:`. See below.
+  is listed in `allowed_origins:`. Every endpoint checks it, whichever
+  revisions it serves. See below.
 
 On an endpoint that serves both revisions, a request whose `_meta` states a
 protocol version is served under `2026-07-28`, and its headers must agree
@@ -612,8 +621,13 @@ under `2024-11-05`.
 
 The specification's
 [transport security section](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/basic/transports/streamable-http.mdx)
-says: "If the `Origin` header is present and invalid, servers **MUST** respond
-with HTTP 403 Forbidden."
+says: "Servers **MUST** validate the `Origin` header on all incoming
+connections to prevent DNS rebinding attacks." and "If the `Origin` header is
+present and invalid, servers **MUST** respond with HTTP 403 Forbidden."
+Revision `2024-11-05` has the first requirement in its
+[security warning for HTTP with SSE](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2024-11-05/basic/transports.mdx):
+"Servers **MUST** validate the `Origin` header on all incoming connections to
+prevent DNS rebinding attacks".
 
 Otto treats an origin as valid only when it appears in `allowed_origins:`.
 Each entry is `scheme://host` with an optional port and nothing after it, and
@@ -625,10 +639,10 @@ Otto does not compare `Origin` with the request's `Host`. A page that has
 rebound its hostname to the server's address sends an `Origin` that matches
 `Host`, so that comparison would admit it.
 
-The check runs on every request to an endpoint that serves `2026-07-28`,
-whichever revision the request uses. An endpoint that serves only `2024-11-05`
-runs it when `allowed_origins:` is set and otherwise checks no origin, as
-before.
+The check runs on every request to every endpoint, whichever revisions the
+endpoint serves and whichever revision the request uses. An endpoint that
+serves only `2024-11-05` checks `Origin` against the same empty default
+list.
 
 `allowed_origins:` decides which origins are refused. It does not make the
 endpoint usable from a browser page by itself: Otto's MCP endpoint sends no
@@ -670,7 +684,7 @@ otto.enable_mcp!(
 | `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint by one of these servers, and a client must be able to find where to get one. |
 | https in `resource_uri:` and every `authorization_servers:` entry, with no user name or password | A client sends its credentials to these URLs. The error names the option, or the entry by its index, and does not print the URL. |
 | `request_state_secret:` | A public endpoint usually runs as more than one process. A key generated per process would make a retry fail whenever it reached another process. |
-| `2026-07-28` only | `protocol_versions` defaults to it, and a list that includes `2024-11-05` is refused. |
+| `2026-07-28` only | `protocol_versions` defaults to it on every endpoint. A hosted endpoint refuses a list that includes `2024-11-05`. |
 | Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. `scopes: []` states that any authenticated caller may use the tool. |
 | Every output schema describes every member | A result cannot have a member the schema does not describe. See [closed output schemas](#closed-output-schemas). |
 | Every resource states `scopes:` | As for tools. |
@@ -955,13 +969,13 @@ Strings. Providing two spellings of one option with different values raises
 | `requests_per_minute` | `mcp_requests_per_minute` | `60` | Per-client-IP limit for all MCP endpoint requests. |
 | `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20` | Additional per-client-IP limit for `tools/call`. |
 | `allow_unauthenticated` | `mcp_allow_unauthenticated` | `false` | Acknowledges an intentionally open endpoint. |
-| `protocol_versions` | `mcp_protocol_versions` | `'2024-11-05'`; `'2026-07-28'` when hosted | String or array of the revisions to serve. |
+| `protocol_versions` | `mcp_protocol_versions` | `'2026-07-28'` | String or array of the revisions to serve. `'2024-11-05'` is served only when named; hosted refuses it. |
 | `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
 | `hosted` | `mcp_hosted` | `false` | Requires the settings in [Hosted endpoints](#hosted-endpoints). |
 | `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. Must be https when hosted. |
 | `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. A token's issuer must be one of them. Each must be https when hosted. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
-| `allowed_origins` | `mcp_allowed_origins` | none | Array of origins a browser may call from. `[]` admits none. |
+| `allowed_origins` | `mcp_allowed_origins` | `[]` | Array of origins a browser may call from. Every endpoint answers `403` to a request whose `Origin` is not listed; a request without `Origin` passes. |
 | `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. Required when hosted. |
 | `server_info` | `mcp_server_info` | Otto's name and version | Hash with `name` and `version`, and optionally `title`. |
 | `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
@@ -996,7 +1010,7 @@ Rate limits use a rolling 60-second period. `tools_per_minute` is additional to
 `requests_per_minute`, not a replacement. The guards run in this order:
 
 1. Rate limiting per IP address, in `Rack::Attack`
-2. Origin validation, when the endpoint checks origins
+2. Origin validation
 3. The [body limit](#request-body-size)
 4. Authentication
 5. JSON-schema validation
@@ -1124,7 +1138,7 @@ Responses that are the same under both revisions:
 
 | Situation | HTTP status and JSON-RPC code |
 | --- | --- |
-| Missing or invalid static token | `401`, `-32000` (`Unauthorized`) |
+| Missing or invalid static token | `401`, `401` (`Unauthorized`) |
 | Missing or invalid token, with an authenticator | `401`, `401` (`Unauthorized`), and a `WWW-Authenticate` challenge |
 | Caller lacks a scope the tool or resource requires | `403`, `403` (`Forbidden`), and an `insufficient_scope` challenge |
 | `Origin` not allowed | `403`, `403` (`Forbidden`) |
@@ -1136,7 +1150,7 @@ Responses that are the same under both revisions:
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | Input request URL not sent | `500`, `-32603`; the reason is logged, the URL is not |
 | Request body larger than `max_body_bytes` | `413`, `413` (`Content Too Large`) |
-| MCP rate limit per IP address exceeded | `429`, `-32000` unless general Otto rate limiting overrides the response body |
+| MCP rate limit per IP address exceeded | `429`, `429` unless general Otto rate limiting overrides the response body |
 | Caller rate limit exceeded | `429`, `429`, and a `Retry-After` header |
 
 Responses that differ:
@@ -1159,7 +1173,7 @@ asks for new codes: "New error codes for purposes not defined by this
 specification **SHOULD** be allocated outside the JSON-RPC reserved range
 (`-32768` to `-32000`)". A client acts on the HTTP status and the
 `WWW-Authenticate` header. The static-token `401` and the `429` of the limits
-per IP address predate that policy and keep `-32000`.
+per IP address use these codes too, under both revisions.
 
 Otto provides HTTP transport only. It does not implement an stdio transport.
 See [Not implemented](#not-implemented) for the parts of `2026-07-28` it
@@ -1170,7 +1184,9 @@ leaves out.
 Statements in this guide about what MCP requires quote revision `2026-07-28`
 of the specification as published in the
 [modelcontextprotocol repository](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28)
-at commit `bd5bc16`. The specification names its
+at commit `bd5bc16`. The one quotation from revision `2024-11-05`, in
+[Origin validation](#origin-validation), comes from the same commit. The
+specification names its
 [TypeScript schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2026-07-28/schema.ts)
 as the source of truth for protocol messages. Everything else in this guide
 describes what Otto does.

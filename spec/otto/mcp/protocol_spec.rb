@@ -5,7 +5,11 @@
 require_relative '../../spec_helper'
 
 RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
-  subject(:protocol) { described_class.new(otto) }
+  # These examples test the 2024-11-05 handler, so the protocol and the
+  # mounted endpoint serve that revision only.
+  subject(:protocol) { described_class.new(otto, legacy_settings) }
+
+  let(:legacy_settings) { Otto::MCP::Settings.default.with(protocol_versions: Otto::MCP::LEGACY_PROTOCOL_VERSIONS) }
 
   let(:otto) { create_minimal_otto }
   let(:schema) { { type: 'object', properties: {}, required: [] } }
@@ -281,7 +285,7 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
     include Rack::Test::Methods
 
     let(:app) do
-      otto.enable_mcp!(enable_validation: false, enable_rate_limiting: false)
+      otto.enable_mcp!(protocol_versions: '2024-11-05', enable_validation: false, enable_rate_limiting: false)
       otto.mcp_server.protocol.registry.register_tool('echo', 'Echo tool', schema, 'TestMCPTool.echo')
       otto
     end

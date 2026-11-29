@@ -41,8 +41,8 @@ class Otto
     # == Revisions
     #
     # The table above is the 2024-11-05 behavior, which this class implements
-    # and which is all an endpoint serves unless it is enabled with other
-    # +protocol_versions+. Requests under 2026-07-28 are handled by
+    # for an endpoint whose +protocol_versions+ name that revision. Requests
+    # under 2026-07-28, the default, are handled by
     # {Otto::MCP::Protocol::Modern}. An endpoint that serves both picks per
     # request: a request that declares a 2026-07-28 or unknown version, in the
     # MCP-Protocol-Version header or in its +_meta+, goes to Modern, and a
@@ -71,7 +71,7 @@ class Otto
 
       attr_reader :registry, :settings
 
-      def initialize(otto_instance, settings = Settings.legacy)
+      def initialize(otto_instance, settings = Settings.default)
         @otto     = otto_instance
         @registry = Registry.new
         @settings = settings

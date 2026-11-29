@@ -11,9 +11,7 @@ class Otto
     # is where MCP 2026-07-28 asks for new codes to be allocated, and mirror
     # the HTTP status of the response they travel in. Clients act on the HTTP
     # status and the WWW-Authenticate header; the code is for diagnostics.
-    #
-    # A static-token endpoint's 401 and the IP rate limiter's 429 predate these
-    # and keep -32000.
+    # Every 401 and 429 that Otto::MCP builds uses them, under both revisions.
     UNAUTHORIZED      = 401
     FORBIDDEN         = 403
     CONTENT_TOO_LARGE = 413

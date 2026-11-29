@@ -104,8 +104,10 @@ RSpec.describe Otto::Security::Config, '#deep_freeze!' do
 
     let(:token) { 'frozen-config-token' }
 
+    # mcp_call sends a 2024-11-05 request, so the endpoint serves that revision.
     def build_frozen_otto(**mcp_options)
-      otto = Otto.new(nil, { mcp_enabled: true, mcp_http: true, mcp_validation: false }.merge(mcp_options))
+      otto = Otto.new(nil, { mcp_enabled: true, mcp_http: true, mcp_protocol_versions: '2024-11-05',
+                             mcp_validation: false }.merge(mcp_options))
       otto.freeze_configuration!
       otto
     end

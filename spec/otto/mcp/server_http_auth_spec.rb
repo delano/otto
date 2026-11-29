@@ -14,7 +14,8 @@ RSpec.describe Otto::MCP::Server do
   # Rack::Attack throttles; restore them so other specs see their own limits.
   include_context 'with rack attack isolation'
 
-  # HTTP endpoint authentication, end to end.
+  # HTTP endpoint authentication, end to end, with 2024-11-05 requests to
+  # endpoints that serve that revision.
   let(:token) { 'super-secret-token' }
 
   def mcp_request(otto, endpoint: '/_mcp', method_name: 'tools/list', params: {}, headers: {}, id: 1)
@@ -32,14 +33,14 @@ RSpec.describe Otto::MCP::Server do
   end
 
   def constructor_otto(**opts)
-    otto = Otto.new(nil, { mcp_enabled: true }.merge(opts))
+    otto = Otto.new(nil, { mcp_enabled: true, mcp_protocol_versions: '2024-11-05' }.merge(opts))
     Otto.unfreeze_for_testing(otto)
     otto
   end
 
   def explicit_otto(**opts)
     otto = create_minimal_otto
-    otto.enable_mcp!(**opts)
+    otto.enable_mcp!(protocol_versions: '2024-11-05', **opts)
     otto
   end
 
@@ -65,11 +66,11 @@ RSpec.describe Otto::MCP::Server do
         expect(body.dig('error', 'message')).to eq('Unauthorized')
       end
 
-      it 'rejects an invalid bearer token' do
+      it 'rejects an invalid bearer token with the code 401' do
         status, body = mcp_request(otto, headers: { 'HTTP_AUTHORIZATION' => 'Bearer wrong-token' })
 
         expect(status).to eq(401)
-        expect(body.dig('error', 'code')).to eq(-32_000)
+        expect(body.dig('error', 'code')).to eq(401)
       end
 
       it 'rejects a malformed Authorization header' do
@@ -159,7 +160,7 @@ RSpec.describe Otto::MCP::Server do
   # nothing at all while the docs promised String keys work everywhere.
   describe 'String-keyed constructor options' do
     let(:otto) do
-      otto = Otto.new(nil, 'mcp_enabled' => true, 'auth_tokens' => [token])
+      otto = Otto.new(nil, 'mcp_enabled' => true, 'mcp_protocol_versions' => '2024-11-05', 'auth_tokens' => [token])
       Otto.unfreeze_for_testing(otto)
       otto
     end

@@ -21,8 +21,10 @@ RSpec.describe Otto::MCP::Server do
   # Missing "id", and a bad jsonrpc version: rejected by the MCP request schema.
   let(:invalid_body) { JSON.generate({ jsonrpc: '1.0', method: 'tools/list' }) }
 
+  # The requests below are 2024-11-05 requests, so the endpoint serves that
+  # revision.
   def build_otto(**opts)
-    otto = Otto.new(nil, { mcp_enabled: true, auth_tokens: [token] }.merge(opts))
+    otto = Otto.new(nil, { mcp_enabled: true, mcp_protocol_versions: '2024-11-05', auth_tokens: [token] }.merge(opts))
     Otto.unfreeze_for_testing(otto)
     otto
   end
@@ -141,7 +143,7 @@ RSpec.describe Otto::MCP::Server do
       status, body = post(app, invalid_body)
 
       expect(status).to eq(429)
-      expect(JSON.parse(body).dig('error', 'message')).to eq('Rate limit exceeded')
+      expect(JSON.parse(body)['error']).to include('code' => 429, 'message' => 'Rate limit exceeded')
     end
 
     it 'throttles a request that carries a valid token just the same' do

@@ -12,12 +12,11 @@ class Otto
     # origins an input request URL may point to, or nil when none were given.
     Settings = Data.define(:protocol_versions, :hosted, :auth, :server_info, :instructions, :cache_ttl_ms,
       :request_state, :http_endpoint, :caller_limiter, :audit, :input_request_origins) do
-      # @return [Otto::MCP::Settings] an endpoint that speaks 2024-11-05 only
-      #   and has no authenticator: what Otto served before these settings
-      #   existed
-      def self.legacy
+      # @return [Otto::MCP::Settings] an endpoint enabled with no options:
+      #   it serves 2026-07-28 only and has no authenticator
+      def self.default
         new(
-          protocol_versions: Otto::MCP::LEGACY_PROTOCOL_VERSIONS,
+          protocol_versions: Otto::MCP::MODERN_PROTOCOL_VERSIONS,
           hosted: false,
           auth: nil,
           server_info: { 'name' => 'Otto MCP Server', 'version' => Otto::VERSION }.freeze,

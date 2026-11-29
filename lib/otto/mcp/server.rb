@@ -121,10 +121,12 @@ class Otto
         @protected_resource_metadata = build_protected_resource_metadata(options)
         @protocol.configure(build_settings(options, caller_limiter))
 
-        # An endpoint that serves 2026-07-28 checks Origin, as that revision
-        # requires. One that serves only 2024-11-05 checks it when
-        # allowed_origins is set, and otherwise behaves as it always has.
-        @allowed_origins = options.fetch(:allowed_origins, []) if @protocol.settings.modern? || options.key?(:allowed_origins)
+        # Every endpoint checks Origin, whichever revisions it serves, with an
+        # empty default list. Both revisions say "Servers **MUST** validate the
+        # `Origin` header on all incoming connections to prevent DNS rebinding
+        # attacks" (2024-11-05/basic/transports.mdx:55 and
+        # 2026-07-28/basic/transports/streamable-http.mdx:58-59).
+        @allowed_origins = options.fetch(:allowed_origins, [])
 
         apply_rate_limits(options)
 
@@ -195,7 +197,7 @@ class Otto
         # Target EXECUTION order (outermost first, i.e. what a request meets in
         # turn), security-optimal:
         #   1. Rate limiting:  shed excessive load before spending any work
-        #   2. Origin check:   one header, when the endpoint validates Origin
+        #   2. Origin check:   one header
         #   3. Body limit:     read no more than max_body_bytes
         #   4. Authentication: reject anonymous callers before parsing bodies
         #   5. Validation:     expensive JSON schema check only on requests
@@ -243,10 +245,8 @@ class Otto
         end
 
         # Outside the body limit: the Origin check.
-        if @allowed_origins
-          @otto_instance.use Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins
-          Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
-        end
+        @otto_instance.use Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins
+        Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
 
         # Outermost of the three (first to execute): rate limiting.
         if @enable_rate_limiting
@@ -337,7 +337,7 @@ class Otto
       end
 
       def build_settings(options, caller_limiter)
-        defaults = Settings.legacy
+        defaults = Settings.default
         versions = options.fetch(:protocol_versions, defaults.protocol_versions)
 
         Settings.new(

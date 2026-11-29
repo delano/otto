@@ -93,6 +93,11 @@ use `auth=`, `role=`, or `csrf=`; see the
 
 ## Interacting with the MCP Endpoint
 
+The requests below use MCP revision `2024-11-05`. Otto serves `2026-07-28` by
+default, so `config.ru` names `2024-11-05` with `mcp_protocol_versions:`. See
+[Serve MCP 2026-07-28](../../docs/guides/mcp.md#serve-mcp-2026-07-28) for
+requests under the default revision.
+
 All MCP interactions use the `POST /_mcp` endpoint. Each request is a JSON-RPC 2.0 request with:
 
 - `jsonrpc`: Always `"2.0"`

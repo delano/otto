@@ -88,8 +88,9 @@ segments of letters, digits, `-`, `.`, `_` and `~`, with an optional trailing
 `/`. Any other path raises `ArgumentError`. Otto routes a path with a `:name`
 segment, a `*`, or a character such as `?`, `[` or `|` as a pattern, and the
 MCP guards compare the path exactly, so they would not apply to the requests
-such a pattern matched. `mcp_enabled?` returns `true` after MCP has been
-enabled.
+such a pattern matched. Otto keeps a frozen copy of the path, so changing
+the String passed in afterwards changes neither the route nor the guards.
+`mcp_enabled?` returns `true` after MCP has been enabled.
 
 For multi-step boot configuration, construct Otto without a routes file, call
 `enable_mcp!`, then load the routes file:
@@ -467,6 +468,13 @@ How Otto treats the request and the authenticator's answer:
   metadata document when `resource_uri` is set. No part of the request is
   echoed in it.
 - Otto does not log or store the token.
+- The `Context` keeps frozen copies of the values it is given. In `claims:`,
+  every Hash, Array and String is copied and frozen at every depth, and other
+  values are kept as they are. The authenticator's own Hash and Strings are
+  not frozen.
+- `#inspect` of the auth object in `otto.security_config.mcp_auth`, of the MCP
+  server and of `otto.option` shows the authenticator as `[REDACTED]`, since
+  its own `#inspect` can print the key it verifies with.
 
 An authenticator passed to `Otto.new` as `mcp_authenticator:` is frozen with
 the rest of the options at the first request, as authentication strategies
@@ -542,6 +550,18 @@ authorization servers issue tokens for the endpoint:
 A `401` or `403` challenge names the document's URL, which is the well-known
 path inserted before the path of `resource_uri`:
 `https://mcp.example.com/.well-known/oauth-protected-resource/mcp`.
+
+Otto's rules for these URLs, checked at boot on every endpoint:
+
+- `resource_uri:`, and each `authorization_servers:` entry, must be an
+  absolute https URI with a host and no fragment.
+- An `authorization_servers:` entry, which is the issuer a token names, has
+  no query either. `resource_uri:` may have one.
+- An endpoint that is not hosted also accepts http for the hosts
+  `localhost`, `127.0.0.1` and `[::1]`, for development. A hosted endpoint
+  accepts https only.
+- The error names the option, or the entry by its index, and does not print
+  the URL.
 
 Otto serves the document, without authentication, at
 `/.well-known/oauth-protected-resource` followed by the endpoint path. That is
@@ -713,7 +733,8 @@ otto.enable_mcp!(
 false` or `true`, and `scopes: false`, raise `ArgumentError` on every
 endpoint: a Boolean output schema would skip the check of every result. The
 registry of a hosted endpoint applies the same rules to anything handed to it
-directly.
+directly. An `Otto::MCP::Tool` given to `add_tool` must have been built with
+`scopes:`, since `Tool.new` reads an omitted `scopes:` as `[]`.
 
 ### Closed output schemas
 
@@ -1035,7 +1056,7 @@ Strings. Providing two spellings of one option with different values raises
 
 | Option | Alias | Default | Effect |
 | --- | --- | --- | --- |
-| `http_endpoint` | `mcp_endpoint` | `'/_mcp'` | Literal endpoint path: `/`-separated segments of letters, digits, `-`, `.`, `_` and `~`. |
+| `http_endpoint` | `mcp_endpoint` | `'/_mcp'` | Literal endpoint path: `/`-separated segments of letters, digits, `-`, `.`, `_` and `~`. Otto keeps a frozen copy. |
 | `auth_tokens` | `mcp_auth_tokens` | `[]` | String or array of bearer tokens. |
 | `enable_validation` | `mcp_validation` | `true` | Validates the JSON-RPC request envelope. |
 | `enable_rate_limiting` | `mcp_rate_limiting` | `true` | Enables MCP rate-limit configuration. |
@@ -1043,10 +1064,10 @@ Strings. Providing two spellings of one option with different values raises
 | `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20` | Additional per-client-IP limit for `tools/call`. |
 | `allow_unauthenticated` | `mcp_allow_unauthenticated` | `false` | Acknowledges an intentionally open endpoint. |
 | `protocol_versions` | `mcp_protocol_versions` | `'2026-07-28'` | String or array of the revisions to serve. `'2024-11-05'` is served only when named; hosted refuses it. |
-| `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
+| `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. Otto's `#inspect` output shows it as `[REDACTED]`. |
 | `hosted` | `mcp_hosted` | `false` | Requires the settings in [Hosted endpoints](#hosted-endpoints). |
-| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. Must be https when hosted. |
-| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. A token's issuer must be one of them. Each must be https when hosted. |
+| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint: https, with no fragment, or http for `localhost`, `127.0.0.1` or `[::1]` when not hosted. Needs `authenticator` and `authorization_servers`. |
+| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs: https, with no query or fragment, or http for `localhost`, `127.0.0.1` or `[::1]` when not hosted. Needs `resource_uri`. A token's issuer must be one of them. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
 | `allowed_origins` | `mcp_allowed_origins` | `[]` | Array of origins a browser may call from. Every endpoint answers `403` to a request whose `Origin` is not listed; a request without `Origin` passes. |
 | `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. Required when hosted. |

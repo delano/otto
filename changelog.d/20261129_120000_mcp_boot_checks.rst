@@ -26,6 +26,15 @@ Security
   place by its JSON pointer. A stated ``true`` for one of those keywords is
   accepted. A schema in a dialect other than JSON Schema 2020-12 is refused.
 
+- ``hosted: true`` refuses to boot without ``request_state_secret:``. Each
+  process of a hosted endpoint generated its own key, so a client's retry
+  of a call that asked for input failed whenever it reached another process.
+
+- ``hosted: true`` refuses to boot when ``resource_uri:`` or an
+  ``authorization_servers:`` entry is not an https URL or has a user name or
+  password in it. The error names the option or the entry's index and does
+  not print the URL. Endpoints that are not hosted still accept http.
+
 Documentation
 -------------
 

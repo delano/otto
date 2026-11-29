@@ -646,6 +646,8 @@ otto.enable_mcp!(
 | --- | --- |
 | `authenticator:` | Every request has a verified caller. `auth_tokens:` and `allow_unauthenticated: true` are refused. |
 | `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint, and a client must be able to find where to get one. |
+| https in `resource_uri:` and every `authorization_servers:` entry, with no user name or password | A client sends its credentials to these URLs. The error names the option, or the entry by its index, and does not print the URL. |
+| `request_state_secret:` | A public endpoint usually runs as more than one process. A key generated per process would make a retry fail whenever it reached another process. |
 | `2026-07-28` only | `protocol_versions` defaults to it, and a list that includes `2024-11-05` is refused. |
 | Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. `scopes: []` states that any authenticated caller may use the tool. |
 | Every output schema describes every member | A result cannot carry a member the schema does not describe. See [closed output schemas](#closed-output-schemas). |
@@ -792,8 +794,9 @@ What Otto does with an input request:
   operation record, as the example does by looking the operation up.
 
 Set `request_state_secret:` to a stable value of at least 32 bytes when the
-application runs as more than one process. Without it, each process generates
-its own key and refuses states the others issued. Otto logs a warning the
+application runs as more than one process. A hosted endpoint refuses to boot
+without it. Without it, each process generates its own key and refuses states
+the others issued. Otto logs a warning the
 first time a process issues a state under a generated key. Give each endpoint
 its own secret: two endpoints with the same secret, endpoint path and
 resource URI are one endpoint as far as a state is concerned.
@@ -857,11 +860,11 @@ Strings. Providing two spellings of one option with different values raises
 | `protocol_versions` | `mcp_protocol_versions` | `'2024-11-05'`; `'2026-07-28'` when hosted | String or array of the revisions to serve. |
 | `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
 | `hosted` | `mcp_hosted` | `false` | Requires the settings in [Hosted endpoints](#hosted-endpoints). |
-| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. |
-| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. |
+| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. https only when hosted. |
+| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. https only when hosted. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
 | `allowed_origins` | `mcp_allowed_origins` | none | Array of origins a browser may call from. `[]` admits none. |
-| `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. |
+| `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. Required when hosted. |
 | `server_info` | `mcp_server_info` | Otto's name and version | Hash with `name` and `version`, and optionally `title`. |
 | `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
 | `cache_ttl_ms` | `mcp_cache_ttl_ms` | `0` | `ttlMs` of `server/discover` and list results. |

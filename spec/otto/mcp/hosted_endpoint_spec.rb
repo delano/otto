@@ -46,9 +46,38 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
   end
 
   describe 'enabling' do
-    it 'requires an authenticator, a resource URI and authorization servers' do
+    it 'requires an authenticator, a resource URI, authorization servers and a request state secret' do
       expect { create_minimal_otto.enable_mcp!(hosted: true) }
-        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers')
+        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers, request_state_secret')
+    end
+
+    it 'refuses http for the resource URI or an authorization server' do
+      expect { build_hosted(resource_uri: 'http://mcp.example.com/mcp') }.to raise_error(ArgumentError, /got resource_uri\z/)
+      expect { build_hosted(authorization_servers: ['http://auth.example.com']) }
+        .to raise_error(ArgumentError, /got authorization_servers\[0\]\z/)
+    end
+
+    # Two Otto instances with the same options stand for two processes.
+    it 'opens on one process a request state that another issued' do
+      processes = Array.new(2) do
+        build_hosted.tap do |app|
+          app.register_mcp_tool('ask', description: 'Ask.', input_schema: { type: 'object' }, scopes: [],
+            output_schema: { type: 'object', properties: { retried: { type: 'boolean' } } }) do |_arguments, env|
+            next { retried: true } if env['otto.mcp.call'].retry?
+
+            Otto::MCP::InputRequired.url('k', url: 'https://example.com/page', message: 'Open the page.', state: { 'n' => 1 })
+          end
+        end
+      end
+      capable = { 'elicitation' => { 'url' => {} } }
+      state   = modern_call(processes[0], 'tools/call', { 'name' => 'ask' }, token: 'token-reader', capabilities: capable)[2]
+                .dig('result', 'requestState')
+      retried = modern_call(processes[1], 'tools/call', { 'name' => 'ask', 'requestState' => state }, token: 'token-reader',
+        capabilities: capable)
+
+      expect(retried[0]).to eq(200)
+      expect(retried[2].dig('result', 'structuredContent')).to eq('retried' => true)
+      expect(log.string).not_to include('request_state_secret is not set')
     end
 
     it 'serves 2026-07-28 only' do
@@ -64,7 +93,8 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
 
     it 'can be enabled from Otto.new with the mcp_ spellings' do
       app = Otto.new(nil, mcp_enabled: true, mcp_hosted: true, mcp_endpoint: '/mcp', mcp_authenticator: authenticator,
-        mcp_resource_uri: resource_uri, mcp_authorization_servers: ['https://auth.example.com'], mcp_rate_limiting: false)
+        mcp_resource_uri: resource_uri, mcp_authorization_servers: ['https://auth.example.com'], mcp_rate_limiting: false,
+        mcp_request_state_secret: 'request-state-secret-0123456789abcdef')
 
       expect(app.mcp_server).to be_hosted
       expect(modern_call(app, 'server/discover', {}, token: 'token-reader')[0]).to eq(200)

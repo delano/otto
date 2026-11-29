@@ -36,17 +36,19 @@ class Otto
       # @option options [#call] :authenticator takes (token, env) and returns
       #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise
       # @option options [Boolean] :hosted Require the authenticator, resource
-      #   URI and declared tools a public endpoint needs (default: false)
+      #   URI, https URLs, request state secret and declared tools a public
+      #   endpoint needs (default: false)
       # @option options [String] :resource_uri Canonical URI of this endpoint;
-      #   a token must have been issued for it
+      #   a token must have been issued for it. https when hosted.
       # @option options [Array<String>] :authorization_servers Issuers of the
-      #   tokens this endpoint accepts
+      #   tokens this endpoint accepts. https when hosted.
       # @option options [Array<String>] :scopes_supported Scopes named in the
       #   challenge to an unauthenticated request and in the metadata document
       # @option options [Array<String>] :allowed_origins Origins a browser
       #   may call the endpoint from
       # @option options [String] :request_state_secret Key material, at least
-      #   32 bytes, for the requestState of input requests
+      #   32 bytes, for the requestState of input requests (default: generated
+      #   per process; required when hosted)
       # @option options [Hash] :server_info name and version reported to clients
       # @option options [String] :instructions Guidance for the model, sent
       #   in server/discover

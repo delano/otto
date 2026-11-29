@@ -224,8 +224,9 @@ name can be registered once. A definition that Otto cannot enforce raises
 not resolve inside the schema, a `$ref` to a network address, or an
 `x-mcp-header` annotation. Otto does not fetch remote schemas and does not
 implement the `Mcp-Param-*` request headers. `annotations:` with any other key,
-or with a value of another type, also raises `ArgumentError`. Otto checks the
-keys and types of the hints, not whether they describe the handler.
+with a value of another type, or with a Symbol and a String spelling of one
+key, also raises `ArgumentError`. Otto checks the keys and types of the hints,
+not whether they describe the handler.
 
 A declared tool cannot be replaced, and neither can a resource that requires
 scopes. A `TOOL` or `MCP` route line that names one raises

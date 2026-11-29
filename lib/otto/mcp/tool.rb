@@ -165,6 +165,9 @@ class Otto
       def annotations!(annotations)
         raise ArgumentError, "MCP tool #{name} annotations must be a Hash, got #{annotations.class}" unless annotations.is_a?(Hash)
 
+        repeated = annotations.keys.group_by(&:to_s).select { |_key, spellings| spellings.size > 1 }.keys
+        raise ArgumentError, "MCP tool #{name} annotations name #{repeated.join(', ')} more than once" unless repeated.empty?
+
         given   = annotations.transform_keys(&:to_s)
         invalid = given.reject do |key, value|
           key == 'title' ? value.is_a?(String) : ANNOTATION_HINTS.include?(key) && BOOLEANS.include?(value)

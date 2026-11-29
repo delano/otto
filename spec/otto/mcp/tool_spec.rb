@@ -167,6 +167,11 @@ RSpec.describe Otto::MCP::Tool do
       end
     end
 
+    it 'refuses a Symbol and a String spelling of one annotation' do
+      expect { tool(annotations: { destructiveHint: true, 'destructiveHint' => false }) }
+        .to raise_error(ArgumentError, 'MCP tool get_delivery_status annotations name destructiveHint more than once')
+    end
+
     it 'refuses annotations that are not a Hash' do
       expect { tool(annotations: [:readOnlyHint]) }.to raise_error(ArgumentError, /annotations must be a Hash, got Array/)
     end

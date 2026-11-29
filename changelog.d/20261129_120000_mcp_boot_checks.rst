@@ -21,8 +21,8 @@ Changed
 
 - ``annotations:`` on ``register_mcp_tool`` accepts only ``title`` (a String)
   and ``readOnlyHint``, ``destructiveHint``, ``idempotentHint`` and
-  ``openWorldHint`` (each ``true`` or ``false``). Any other key or type raises
-  ``ArgumentError``.
+  ``openWorldHint`` (each ``true`` or ``false``). Any other key or type, or a
+  Symbol and a String spelling of one key, raises ``ArgumentError``.
 
 Security
 --------
@@ -50,6 +50,11 @@ Security
   ``authorization_servers:`` entry is not an https URL or has a user name or
   password in it. The error names the option or the entry's index and does
   not print the URL. Endpoints that are not hosted still accept http.
+
+- The error for a ``resource_uri:`` or ``authorization_servers:`` entry that
+  is not an absolute http or https URI without a fragment names the option,
+  or the entry by its index, and no longer prints the URL, which could
+  contain a password.
 
 - An MCP endpoint with ``authorization_servers:`` refuses, with ``401``, a
   context whose ``issuer`` is missing or not in that list as an exact string,

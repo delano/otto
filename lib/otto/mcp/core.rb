@@ -51,9 +51,10 @@ class Otto
       # @option options [Array<String>] :scopes_supported Scopes named in the
       #   challenge to an unauthenticated request and in the metadata document
       # @option options [Array<String>] :allowed_origins Origins a browser
-      #   may call the endpoint from. Every endpoint answers 403 to a request
-      #   whose Origin header is not listed, and passes one without the
-      #   header (default: [])
+      #   may call the endpoint from, compared without case or the scheme's
+      #   default port (443 for https, 80 for http). Every endpoint answers
+      #   403 to a request whose Origin header is not listed, and passes one
+      #   without the header (default: [])
       # @option options [String] :request_state_secret Key material, at least
       #   32 bytes, for the requestState of input requests (default: generated
       #   per process; required when hosted)

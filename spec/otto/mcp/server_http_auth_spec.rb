@@ -15,9 +15,12 @@ RSpec.describe Otto::MCP::Server do
   include_context 'with rack attack isolation'
 
   # HTTP endpoint authentication, end to end, with 2024-11-05 requests to
-  # endpoints that serve that revision.
+  # endpoints that serve that revision. Such a request refused before its
+  # body is read gets an empty body, since that revision has no error
+  # without an id.
   let(:token) { 'super-secret-token' }
 
+  # @return [Array] status and parsed body, nil when the body is empty
   def mcp_request(otto, endpoint: '/_mcp', method_name: 'tools/list', params: {}, headers: {}, id: 1)
     body = JSON.generate({ jsonrpc: '2.0', id: id, method: method_name, params: params })
     env  = Rack::MockRequest.env_for(
@@ -29,7 +32,8 @@ RSpec.describe Otto::MCP::Server do
     headers.each { |k, v| env[k] = v }
 
     status, _resp_headers, resp_body = otto.call(env)
-    [status, JSON.parse(resp_body.to_a.join)]
+    text = resp_body.to_a.join
+    [status, text.empty? ? nil : JSON.parse(text)]
   end
 
   def constructor_otto(**opts)
@@ -59,18 +63,18 @@ RSpec.describe Otto::MCP::Server do
         expect(otto.middleware_stack).to include(Otto::MCP::Auth::TokenMiddleware)
       end
 
-      it 'rejects a request with no token' do
+      it 'rejects a request with no token with 401 and an empty body' do
         status, body = mcp_request(otto)
 
         expect(status).to eq(401)
-        expect(body.dig('error', 'message')).to eq('Unauthorized')
+        expect(body).to be_nil
       end
 
-      it 'rejects an invalid bearer token with the code 401' do
+      it 'rejects an invalid bearer token with 401 and an empty body' do
         status, body = mcp_request(otto, headers: { 'HTTP_AUTHORIZATION' => 'Bearer wrong-token' })
 
         expect(status).to eq(401)
-        expect(body.dig('error', 'code')).to eq(401)
+        expect(body).to be_nil
       end
 
       it 'rejects a malformed Authorization header' do

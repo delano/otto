@@ -6,6 +6,7 @@ require 'json'
 
 require_relative '../optional_dependency'
 require_relative 'endpoint'
+require_relative 'error_response'
 require_relative 'json_body'
 
 class Otto
@@ -77,9 +78,13 @@ class Otto
     # Middleware for validating MCP protocol requests using JSON schema
     # Validates JSON-RPC 2.0 structure and tool argument schemas
     class SchemaValidationMiddleware
-      def initialize(app, _security_config = nil)
-        @app       = app
-        @validator = Validator.new
+      # @param app [#call]
+      # @param protocol_versions [Array<String>] the revisions the endpoint
+      #   serves, which decide the id of an error whose request id is unknown
+      def initialize(app, _security_config = nil, protocol_versions: MODERN_PROTOCOL_VERSIONS)
+        @app               = app
+        @validator         = Validator.new
+        @protocol_versions = protocol_versions
       end
 
       def call(env)
@@ -97,11 +102,11 @@ class Otto
             # Reset body for downstream middleware
             request.body.rewind if request.body.respond_to?(:rewind)
           rescue JSON::ParserError => e
-            return validation_error_response(env, nil, "Invalid JSON: #{e.message}")
+            return validation_error_response(nil, "Invalid JSON: #{e.message}")
           rescue ValidationError => e
             # A body that is valid JSON but not an object (a batch, a string)
             # has no id to echo.
-            return validation_error_response(env, (data['id'] if data.is_a?(Hash)), e.message)
+            return validation_error_response((data['id'] if data.is_a?(Hash)), e.message)
           end
         end
 
@@ -117,14 +122,11 @@ class Otto
         Otto::MCP.endpoint_path?(env['PATH_INFO'], endpoint)
       end
 
-      # An endpoint that serves only revisions in which an id is never null
-      # says so in env, and an error for a request whose id could not be read
-      # then has no id member.
-      def validation_error_response(env, id, message)
-        response = { jsonrpc: '2.0', id: id, error: { code: -32_600, message: 'Invalid Request', data: message } }
-        response.delete(:id) if id.nil? && env['otto.mcp.omit_null_id']
-
-        [400, { 'content-type' => 'application/json' }, [JSON.generate(response)]]
+      # Only a String or an Integer id is returned. Any other id, a Boolean
+      # for one, is unknown, as is the id of a body that could not be read
+      # (see Otto::MCP::ErrorResponse.after_read).
+      def validation_error_response(id, message)
+        ErrorResponse.after_read(id, @protocol_versions, 400, { code: -32_600, message: 'Invalid Request', data: message })
       end
     end
   end

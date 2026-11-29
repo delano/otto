@@ -388,15 +388,16 @@ raises `ArgumentError`.
 
 `auth_tokens:` accepts a string or an array of strings. The endpoint accepts a
 request when the token matches any configured token. Missing, malformed, or
-unknown credentials return HTTP `401` and the JSON-RPC error code `401`. An
-endpoint that serves `2024-11-05` sends this body:
+unknown credentials return HTTP `401`. The body has not been read, so the
+request's `id` is unknown, and the body of the `401` follows the
+[ids rule](#ids-before-the-body-is-read). A request answered under
+`2026-07-28` gets this body:
 
 ```json
-{"jsonrpc":"2.0","id":null,"error":{"code":401,"message":"Unauthorized","data":"Valid token required"}}
+{"jsonrpc":"2.0","error":{"code":401,"message":"Unauthorized","data":"Valid token required"}}
 ```
 
-An endpoint that serves only `2026-07-28`, as one does by default, sends the
-same body without the `id` member.
+A request answered under `2024-11-05` gets the `401` with an empty body.
 
 Once the token is checked, Otto removes the `Authorization` and `X-MCP-Token`
 headers from the request's env, whatever the outcome, so handlers, error
@@ -483,7 +484,9 @@ How Otto treats the request and the authenticator's answer:
   challenge has `error="invalid_token"` when the request sent a Bearer
   credential, names `scopes_supported` when that option is set, and names the
   metadata document when `resource_uri` is set. No part of the request is
-  echoed in it.
+  echoed in it. The body follows the
+  [ids rule](#ids-before-the-body-is-read): the JSON-RPC code `401` with no
+  `id` under `2026-07-28`, and empty under `2024-11-05`.
 - Otto does not log or store the token.
 - The `Context` keeps frozen copies of the values it is given. In `claims:`,
   every Hash, Array and String is copied and frozen at every depth, and other
@@ -638,13 +641,13 @@ What Otto does for a request under this revision:
   its Base64 form must be the canonical encoding. An `Mcp-Name` with a byte
   other than visible ASCII, space or tab gets `400` and `-32020`: a client
   sends such a name in the Base64 form.
-- **Ids.** An error for a request whose `id` could be read returns it. An
-  endpoint that serves only `2026-07-28` leaves `id` out of an error for a
-  request whose `id` could not be read, since that revision has no null id.
-  That includes the Origin `403`, the body limit `413`, the static-token
-  `401`, and the `429` and `503` of the caller limits. The `429` of the
-  limits per IP address leaves it out too, unless another application in the
-  process serves `2024-11-05` at the same path.
+- **Ids.** An error returns the request's `id` when the body has been read
+  and the `id` is a String or an Integer. Otherwise it has no `id` member,
+  since that revision has no null id, with two exceptions on an endpoint
+  that also serves `2024-11-05`: an error from the protocol handler for a
+  content type other than JSON or a body that is not JSON, and an error from
+  `enable_validation`, have a null `id` there. An error sent before the body
+  is read follows the [ids rule](#ids-before-the-body-is-read) below.
 - **Results.** Every result has `resultType` and names the server in
   `_meta`. Set the name and version with `server_info:`. `server/discover`
   also returns `instructions:` when that option is set.
@@ -669,6 +672,32 @@ other than `2024-11-05` selects `2026-07-28`. A request that declares
 nothing, which is how a `2024-11-05` client sends every request, is served
 under `2024-11-05`.
 
+### Ids before the body is read
+
+The Origin `403`, the body limit `413`, both `401`s, the `429` of the limits
+per IP address, and the `429` and `503` of the caller request limits are
+sent before Otto reads the body, so the request's `id` is unknown. Otto
+answers each request in one of two ways:
+
+- **Under `2026-07-28`**, a JSON-RPC error with no `id` member. The
+  [schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2026-07-28/schema.ts#L298-L302)
+  declares the member of `JSONRPCErrorResponse` as `id?: RequestId`. An
+  endpoint that serves only `2026-07-28` answers every request this way. An
+  endpoint that also serves `2024-11-05` answers this way a request whose
+  `MCP-Protocol-Version` header names `2026-07-28`.
+- **Under `2024-11-05`**, the HTTP status and its headers
+  (`WWW-Authenticate`, `Retry-After`) with an empty body and no
+  `content-type`. Every other request on an endpoint that serves `2024-11-05`
+  is answered this way. The
+  [`2024-11-05` schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2024-11-05/schema.ts#L89-L91)
+  declares the member of `JSONRPCError` as `id: RequestId` (line 91), and
+  `RequestId` as `string | number` (line 53), so neither a null nor a
+  missing `id` fits it.
+
+The `503` returns the `id` when the body limit has already read the body and
+its `id` is a String or an Integer. Every other error keeps the rule under
+**Ids** above.
+
 ### Origin validation
 
 The specification's
@@ -682,8 +711,11 @@ Revision `2024-11-05` has the first requirement in its
 prevent DNS rebinding attacks".
 
 Otto treats an origin as valid only when it appears in `allowed_origins:`.
-Each entry is `scheme://host` with an optional port and nothing after it, and
-the comparison ignores case. The default list is empty, so a browser page
+Each entry is `scheme://host` with an optional port and nothing after it. The
+comparison ignores case and the scheme's default port (`443` for https, `80`
+for http), on both the entries and the request's `Origin`, so
+`https://ui.example:443` admits the `https://ui.example` a browser sends.
+Any other port must match. The default list is empty, so a browser page
 cannot call the endpoint until its origin is listed. A request with no
 `Origin` header, which is what a non-browser client sends, is not affected.
 
@@ -1086,7 +1118,7 @@ Strings. Providing two spellings of one option with different values raises
 | `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint: https, with no fragment, or http for `localhost`, `127.0.0.1` or `[::1]` when not hosted. Needs `authenticator` and `authorization_servers`. |
 | `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs: https, with no query or fragment, or http for `localhost`, `127.0.0.1` or `[::1]` when not hosted. Needs `resource_uri`. A token's issuer must be one of them. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
-| `allowed_origins` | `mcp_allowed_origins` | `[]` | Array of origins a browser may call from. Every endpoint answers `403` to a request whose `Origin` is not listed; a request without `Origin` passes. |
+| `allowed_origins` | `mcp_allowed_origins` | `[]` | Array of origins a browser may call from, compared without case or a default port. Every endpoint answers `403` to a request whose `Origin` is not listed; a request without `Origin` passes. |
 | `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. Required when hosted. |
 | `server_info` | `mcp_server_info` | Otto's name and version | Hash with `name` and `version`, and optionally `title`. |
 | `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
@@ -1175,9 +1207,10 @@ otto.enable_mcp!(
   the authenticator refused is not counted.
 - **Refusal.** A request over a limit gets `429` with a `Retry-After` header
   and the JSON-RPC error code `429`, with `retry_after`, `limit` and `period`
-  in `data`. A refusal by a request limit has no `id`, or a null one on an
-  endpoint that serves `2024-11-05`, since the body has not been read; one by
-  a tool call limit returns the request's `id`. Otto logs
+  in `data`. A refusal by a request limit is sent before the body is read and
+  follows the [ids rule](#ids-before-the-body-is-read): no `id` under
+  `2026-07-28`, and an empty body under `2024-11-05`. One by a tool call
+  limit returns the request's `id`. Otto logs
   `MCP call refused: caller rate limit` with the limit's name and the client
   ID. No handler runs.
 - **Periods.** Each limit counts in fixed 60-second periods that start at
@@ -1203,9 +1236,10 @@ otto.enable_mcp!(
   returns anything but an Integer, the request gets `503` with
   `Retry-After: 10` and the JSON-RPC error code `503`
   (`Service Unavailable`), with the request's `id` when the body has been
-  read. Otto logs `MCP rate limit counter failed` with the exception class
-  and not its message, which can name the store's address. No handler runs,
-  on any endpoint. `Rack::Attack.cache.count` is not used because it counts
+  read. Otherwise it follows the [ids rule](#ids-before-the-body-is-read).
+  Otto logs `MCP rate limit counter failed` with the exception class and not
+  its message, which can name the store's address. No handler runs, on any
+  endpoint. `Rack::Attack.cache.count` is not used because it counts
   `1` when the store's `increment` answers `nil`, which the Redis and Dalli
   proxies of rack-attack 6.8.0 do when the store cannot be reached, and the
   limits would then stop applying without a sign.
@@ -1227,8 +1261,9 @@ its body is read. A request with no `Content-Length`, such as a chunked one,
 is read up to one byte past the limit and gets `413` when there is more. The
 check runs before authentication, so a caller without a token cannot make the
 endpoint read more either. The `413` has the JSON-RPC error code `413`
-(`Content Too Large`) and no `id`, or a null `id` on an endpoint that serves
-`2024-11-05`, and Otto logs `MCP request body too large`.
+(`Content Too Large`) and no `id`, or an empty body, by the
+[ids rule](#ids-before-the-body-is-read), and Otto logs
+`MCP request body too large`.
 
 The `tools/call` throttle in `Rack::Attack` runs before Otto. It reads at most
 one byte past the limit to find the method, and does not parse or count a
@@ -1274,7 +1309,12 @@ body in that combined configuration.
 
 ## Errors and limits
 
-Responses that are the same under both revisions:
+Responses that are the same under both revisions are below. The `401`s, the
+Origin `403`, the `413`, the `429` of the limits per IP address, and the
+`429` and `503` of the caller request limits are sent before the body is
+read, and under `2024-11-05` they have an empty body, so only their HTTP
+status applies there (see
+[ids before the body is read](#ids-before-the-body-is-read)).
 
 | Situation | HTTP status and JSON-RPC code |
 | --- | --- |
@@ -1318,7 +1358,7 @@ asks for new codes: "New error codes for purposes not defined by this
 specification **SHOULD** be allocated outside the JSON-RPC reserved range
 (`-32768` to `-32000`)". A client acts on the HTTP status and the
 `WWW-Authenticate` header. The static-token `401` and the `429` of the limits
-per IP address use these codes too, under both revisions.
+per IP address use these codes too, whenever they have a body.
 
 Otto provides HTTP transport only. It does not implement an stdio transport.
 See [Not implemented](#not-implemented) for the parts of `2026-07-28` it
@@ -1329,9 +1369,10 @@ leaves out.
 Statements in this guide about what MCP requires quote revision `2026-07-28`
 of the specification as published in the
 [modelcontextprotocol repository](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28)
-at commit `bd5bc16`. The one quotation from revision `2024-11-05`, in
-[Origin validation](#origin-validation), comes from the same commit. The
-specification names its
+at commit `bd5bc16`. The quotations from revision `2024-11-05`, in
+[Origin validation](#origin-validation) and
+[ids before the body is read](#ids-before-the-body-is-read), come from the
+same commit. The specification names its
 [TypeScript schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2026-07-28/schema.ts)
 as the source of truth for protocol messages. Everything else in this guide
 describes what Otto does.

@@ -5,6 +5,7 @@
 require 'json'
 
 require_relative 'endpoint'
+require_relative 'error_response'
 require_relative 'errors'
 
 class Otto
@@ -24,22 +25,32 @@ class Otto
       # +scheme://host+ with an optional port, and nothing after it.
       ORIGIN = %r{\A[a-z][a-z0-9+.-]*://[^/?#\s]+\z}i
 
+      # The port a browser leaves out of an origin it sends.
+      DEFAULT_PORTS = { 'http' => 80, 'https' => 443 }.freeze
+
+      # An origin in lower case, without the port when it is the scheme's
+      # default, so +https://ui.example:443+ and +https://ui.example+ compare
+      # equal. Both the allowlist and the request's +Origin+ are read this way.
+      #
       # @param origin [String]
       # @return [String] the origin in the form it is compared in
       def self.normalize(origin)
-        origin.to_s.scrub.strip.downcase
+        text    = origin.to_s.scrub.strip.downcase
+        default = DEFAULT_PORTS[text[%r{\A([a-z]+)://}, 1]]
+        port    = text[%r{\A[a-z]+://[^/]*[^/:]:(\d+)\z}, 1]
+        default && port&.to_i == default ? text.delete_suffix(":#{port}") : text
       end
 
       # @param app [#call]
       # @param endpoint [String] the MCP endpoint path
       # @param allowed_origins [Array<String>] normalized origins
-      # @param omit_null_id [Boolean] true when the endpoint serves no
-      #   revision with a null id
-      def initialize(app, endpoint, allowed_origins = [], omit_null_id: false)
-        @app          = app
-        @endpoint     = endpoint
-        @allowed      = allowed_origins.to_set.freeze
-        @omit_null_id = omit_null_id
+      # @param protocol_versions [Array<String>] the revisions the endpoint
+      #   serves, which decide the body of the 403
+      def initialize(app, endpoint, allowed_origins = [], protocol_versions: MODERN_PROTOCOL_VERSIONS)
+        @app               = app
+        @endpoint          = endpoint
+        @allowed           = allowed_origins.to_set.freeze
+        @protocol_versions = protocol_versions
       end
 
       def call(env)
@@ -49,12 +60,9 @@ class Otto
         return @app.call(env) if origin.nil? || @allowed.include?(self.class.normalize(origin))
 
         Otto.structured_log(:warn, 'MCP request origin rejected', Otto::LoggingHelpers.request_context(env))
-        # The body has not been read, so the id is unknown. An endpoint that
-        # serves no revision with a null id leaves the member out, as the body
-        # limit and the static-token 401 do.
+        # The body has not been read, so the id is unknown.
         error = { code: Otto::MCP::FORBIDDEN, message: 'Forbidden', data: 'Origin not allowed' }
-        body  = @omit_null_id ? { jsonrpc: '2.0', error: error } : { jsonrpc: '2.0', id: nil, error: error }
-        [403, { 'content-type' => 'application/json' }, [JSON.generate(body)]]
+        ErrorResponse.before_id(env, @protocol_versions, 403, error)
       end
     end
   end

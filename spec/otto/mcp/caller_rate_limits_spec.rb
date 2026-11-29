@@ -437,7 +437,9 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
                                         input: JSON.generate({ jsonrpc: '2.0', id: 3, method: method_name, params: params }))
     end
 
-    it 'refuses a caller over a request limit with the same code and a null id' do
+    # The id is not known before the body is read, and a 2024-11-05 error
+    # has one, so the refusal is the status and Retry-After.
+    it 'refuses a caller over a request limit with 429, Retry-After and an empty body' do
       app = build_endpoint(protocol_versions: '2024-11-05', caller_rate_limits: { requests_per_minute: 1 })
 
       expect(app.call(legacy_env('tools/list')).first).to eq(200)
@@ -445,7 +447,26 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
 
       expect(status).to eq(429)
       expect(headers['retry-after']).to match(/\A\d+\z/)
-      expect(JSON.parse(body.to_a.join)).to include('id' => nil, 'error' => include('code' => 429))
+      expect(headers).not_to have_key('content-type')
+      expect(body.to_a.join).to eq('')
+    end
+
+    it 'refuses with an empty 503 when the counter fails before the body is read' do
+      app = build_endpoint(protocol_versions: '2024-11-05', max_body_bytes: false,
+        rate_limit_counter: ->(_key, _period) { raise IOError })
+
+      status, headers, body = app.call(legacy_env('tools/list'))
+
+      expect([status, headers['retry-after'], body.to_a.join]).to eq([503, '10', ''])
+    end
+
+    it 'returns the id of a body the body limit has read in a 503' do
+      app = build_endpoint(protocol_versions: '2024-11-05', rate_limit_counter: ->(_key, _period) { raise IOError })
+
+      status, _headers, body = app.call(legacy_env('tools/list'))
+
+      expect(status).to eq(503)
+      expect(JSON.parse(body.to_a.join)).to eq('jsonrpc' => '2.0', 'id' => 3, 'error' => { 'code' => 503, 'message' => 'Service Unavailable' })
     end
 
     it 'returns the id when a tool call limit refuses the call' do
@@ -456,6 +477,36 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
 
       expect(status).to eq(429)
       expect(JSON.parse(body.to_a.join)).to include('id' => 3, 'error' => include('code' => 429))
+    end
+  end
+
+  # Before the body is read, the request's MCP-Protocol-Version header says
+  # which revision the refusal is written for.
+  describe 'on an endpoint that serves both revisions' do
+    let(:app) do
+      build_endpoint(protocol_versions: %w[2026-07-28 2024-11-05], caller_rate_limits: { requests_per_minute: 1 })
+    end
+
+    it 'leaves the id out of the 429 to a request that declares 2026-07-28' do
+      tools_list(app)
+
+      status, headers, body = tools_list(app, id: 7)
+
+      expect(status).to eq(429)
+      expect(headers['retry-after']).to match(/\A\d+\z/)
+      expect(body).to include('jsonrpc' => '2.0', 'error' => include('code' => 429))
+      expect(body).not_to have_key('id')
+    end
+
+    it 'sends an empty 429 to a request that declares no revision or 2024-11-05' do
+      tools_list(app)
+
+      [nil, '2024-11-05'].each do |header|
+        status, headers, body = tools_list(app, headers: { 'HTTP_MCP_PROTOCOL_VERSION' => header })
+
+        expect([status, body]).to eq([429, nil])
+        expect(headers['retry-after']).to match(/\A\d+\z/)
+      end
     end
   end
 

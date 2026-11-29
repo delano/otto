@@ -139,6 +139,67 @@ RSpec.describe Otto::MCP::Auth::TokenMiddleware do
     end
   end
 
+  # The body has not been read, so the id is unknown. A 2026-07-28 error may
+  # leave it out and a 2024-11-05 error has one, so a request answered under
+  # 2024-11-05 gets the status and the challenge with an empty body.
+  describe 'the body of the 401' do
+    def refuse(auth, versions, header)
+      security_config.mcp_auth = auth
+      env = mcp_env('HTTP_AUTHORIZATION' => 'Bearer nope')
+      env['HTTP_MCP_PROTOCOL_VERSION'] = header if header
+      status, headers, body = described_class.new(app, security_config, protocol_versions: versions).call(env)
+      [status, headers, body.to_a.join]
+    end
+
+    let(:static) { Otto::MCP::Auth::TokenAuth.new(['abc']) }
+    let(:bearer) { Otto::MCP::Auth::BearerAuth.new(->(_token, _env) {}) }
+    let(:both)   { %w[2026-07-28 2024-11-05] }
+
+    it 'has no id on an endpoint that serves only 2026-07-28, whatever the header' do
+      [static, bearer].product([nil, '2024-11-05']).each do |auth, header|
+        status, headers, text = refuse(auth, %w[2026-07-28], header)
+
+        expect([status, headers['content-type']]).to eq([401, 'application/json'])
+        expect(JSON.parse(text)).to eq('jsonrpc' => '2.0', 'error' => { 'code' => 401, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
+      end
+    end
+
+    it 'is empty on an endpoint that serves only 2024-11-05, and keeps the challenge' do
+      static_refusal = refuse(static, %w[2024-11-05], '2026-07-28')
+      bearer_refusal = refuse(bearer, %w[2024-11-05], nil)
+
+      expect([static_refusal[0], static_refusal[2]]).to eq([401, ''])
+      expect(static_refusal[1]).to eq({})
+      expect([bearer_refusal[0], bearer_refusal[2]]).to eq([401, ''])
+      expect(bearer_refusal[1]).to eq('www-authenticate' => 'Bearer error="invalid_token"')
+    end
+
+    it 'goes by the request header on an endpoint that serves both' do
+      [static, bearer].each do |auth|
+        expect(JSON.parse(refuse(auth, both, '2026-07-28')[2])).not_to have_key('id')
+        expect(refuse(auth, both, nil)[2]).to eq('')
+        expect(refuse(auth, both, '2024-11-05')[2]).to eq('')
+        expect(refuse(auth, both, '2025-11-25')[2]).to eq('')
+      end
+      expect(refuse(bearer, both, nil)[1]).to include('www-authenticate' => 'Bearer error="invalid_token"')
+    end
+
+    it 'goes by the header end to end, for a static token on an endpoint that serves both' do
+      otto = Otto.new
+      otto.enable_mcp!(protocol_versions: both, http_endpoint: '/mcp', auth_tokens: ['abc'], enable_rate_limiting: false)
+      post = lambda do |header|
+        env = Rack::MockRequest.env_for('/mcp', method: 'POST', input: '{}', 'CONTENT_TYPE' => 'application/json')
+        env['HTTP_MCP_PROTOCOL_VERSION'] = header if header
+        otto.call(env)
+      end
+
+      status, _headers, body = post.call('2026-07-28')
+      expect(status).to eq(401)
+      expect(JSON.parse(body.to_a.join)).not_to have_key('id')
+      expect(post.call(nil)[2].to_a.join).to eq('')
+    end
+  end
+
   describe 'Otto::Security::Config#mcp_auth= (the authenticator this middleware reads)' do
     subject(:config) { Otto::Security::Config.new }
 

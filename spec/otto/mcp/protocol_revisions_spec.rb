@@ -27,12 +27,14 @@ RSpec.describe Otto::MCP::Protocol do
     Otto.logger = previous
   end
 
+  # @return [Array] status, response headers, parsed body (nil when empty)
   def legacy_call(method_name, params = {}, headers: {}, id: 1)
     env = Rack::MockRequest.env_for('/mcp', method: 'POST', 'CONTENT_TYPE' => 'application/json',
       input: JSON.generate({ jsonrpc: '2.0', id: id, method: method_name, params: params }))
     headers.each { |key, value| env[key] = value }
     status, response_headers, body = otto.call(env)
-    [status, response_headers, JSON.parse(body.to_a.join)]
+    text                           = body.to_a.join
+    [status, response_headers, text.empty? ? nil : JSON.parse(text)]
   end
 
   describe 'an endpoint enabled without protocol_versions' do
@@ -90,13 +92,16 @@ RSpec.describe Otto::MCP::Protocol do
     # 2024-11-05/basic/transports.mdx:55 has "Servers **MUST** validate the
     # `Origin` header on all incoming connections to prevent DNS rebinding
     # attacks" for HTTP with SSE only. Otto checks Origin here as its own rule.
-    it 'checks Origin with the empty default list, with a null id in the 403' do
+    # The 403 is sent before the body is read, and a 2024-11-05 error has an
+    # id, so its body is empty.
+    it 'checks Origin with the empty default list, with an empty body in the 403' do
       expect(otto.middleware_stack).to include(Otto::MCP::OriginGuard)
 
-      status, _headers, body = legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })
+      status, headers, body = legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })
 
       expect(status).to eq(403)
-      expect(body).to include('id' => nil)
+      expect(headers).not_to have_key('content-type')
+      expect(body).to be_nil
       expect(legacy_call('tools/list')[0]).to eq(200)
     end
 
@@ -218,9 +223,15 @@ RSpec.describe Otto::MCP::Protocol do
       end
     end
 
-    it 'checks Origin on requests of either revision' do
-      expect(legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })[0]).to eq(403)
-      expect(modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })[0]).to eq(403)
+    # The 403 goes by the request's MCP-Protocol-Version header, since the
+    # body has not been read.
+    it 'checks Origin on requests of either revision, with the body of each' do
+      legacy = legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })
+      modern = modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })
+
+      expect([legacy[0], legacy[2]]).to eq([403, nil])
+      expect(modern[0]).to eq(403)
+      expect(modern[2]).to eq('jsonrpc' => '2.0', 'error' => { 'code' => 403, 'message' => 'Forbidden', 'data' => 'Origin not allowed' })
     end
 
     it 'answers 405 to GET' do

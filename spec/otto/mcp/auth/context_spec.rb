@@ -64,10 +64,42 @@ RSpec.describe Otto::MCP::Auth::Context do
     end
   end
 
+  describe '#principal_key' do
+    it 'differs when the subject, the client or the tenant differs' do
+      keys = [
+        context,
+        context.with(subject: 'cust_2'),
+        context.with(client_id: 'client_b'),
+        context.with(tenant: 'org_8'),
+      ].map(&:principal_key)
+
+      expect(keys.uniq.size).to eq(4)
+    end
+
+    it 'keeps the members apart whatever characters they contain' do
+      keys = [
+        described_class.new(subject: 'a', client_id: 'b'),
+        described_class.new(subject: 'a', tenant: 'b'),
+        described_class.new(subject: "a\x1fb"),
+        described_class.new(subject: 'a","b'),
+        described_class.new(subject: 'a'),
+      ].map(&:principal_key)
+
+      expect(keys.uniq.size).to eq(5)
+    end
+  end
+
   describe 'issuer' do
     it 'is absent unless the authenticator gives one' do
       expect(context.issuer).to be_nil
       expect(context.with(issuer: 'https://auth.example.com').issuer).to eq('https://auth.example.com')
+    end
+
+    it 'tells apart the same subject at two authorization servers' do
+      first  = context.with(issuer: 'https://auth-one.example.com')
+      second = context.with(issuer: 'https://auth-two.example.com')
+
+      expect([context, first, second].map(&:principal_key).uniq.size).to eq(3)
     end
   end
 

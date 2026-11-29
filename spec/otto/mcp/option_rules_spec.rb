@@ -4,7 +4,7 @@
 
 require 'spec_helper'
 
-# The options that select the authenticator.
+# The options that select protocol revisions and the authenticator.
 # spec/otto/mcp/options_spec.rb covers the options that predate them, and
 # pins the canonical hash those produce.
 RSpec.describe Otto::MCP::OptionRules do
@@ -28,8 +28,8 @@ RSpec.describe Otto::MCP::OptionRules do
       expect(prefixed).to eq(:"mcp_#{canonical}")
     end
 
-    expect(norm({ mcp_authenticator: authenticator }, :constructor)[:authenticator]).to be(authenticator)
-    expect(norm(mcp_authenticator: authenticator)[:authenticator]).to be(authenticator)
+    expect(norm({ mcp_cache_ttl_ms: 5 }, :constructor)[:cache_ttl_ms]).to eq(5)
+    expect(norm(mcp_cache_ttl_ms: 5)[:cache_ttl_ms]).to eq(5)
   end
 
   # The hash given to Otto.new also configures the rest of Otto and may hold
@@ -60,10 +60,10 @@ RSpec.describe Otto::MCP::OptionRules do
     end
 
     it 'leaves an application free to keep such options of its own while MCP is off' do
-      otto = Otto.new(nil, authenticator: 'single sign-on', resource_uri: :any)
+      otto = Otto.new(nil, instructions: 123, allowed_origins: :any)
 
       expect(otto.mcp_server).to be_nil
-      expect(otto.option).to include(authenticator: 'single sign-on', resource_uri: :any)
+      expect(otto.option).to include(instructions: 123, allowed_origins: :any)
     end
 
     it 'still refuses an unknown mcp_ spelling' do
@@ -72,20 +72,39 @@ RSpec.describe Otto::MCP::OptionRules do
   end
 
   it 'refuses two spellings of one option that disagree' do
-    expect { norm(scopes_supported: %w[a], mcp_scopes_supported: %w[b]) }
-      .to raise_error(ArgumentError, /Conflicting MCP options for scopes_supported/)
+    expect { norm(cache_ttl_ms: 1, mcp_cache_ttl_ms: 2) }.to raise_error(ArgumentError, /Conflicting MCP options for cache_ttl_ms/)
   end
 
   it 'is idempotent under the scope enable! applies, for a full configuration' do
-    once = norm(protected_endpoint.merge(scopes_supported: %w[a]))
+    once = norm(protected_endpoint.merge(scopes_supported: %w[a], allowed_origins: ['https://App.example.com'],
+                             request_state_secret: 's' * 32, server_info: { name: 'N', version: '1' },
+                             instructions: 'Use it well.', cache_ttl_ms: 1000))
 
     expect(norm(once, :explicit)).to eq(once)
   end
 
   it 'reaches enable! intact from the mcp_ spellings given to Otto.new' do
-    prefixed = protected_endpoint.merge(scopes_supported: %w[a]).transform_keys { |key| :"mcp_#{key}" }
+    prefixed = protected_endpoint.merge(cache_ttl_ms: 1000).transform_keys { |key| :"mcp_#{key}" }
 
-    expect(norm(norm(prefixed, :constructor), :explicit)).to eq(norm(protected_endpoint.merge(scopes_supported: %w[a])))
+    expect(norm(norm(prefixed, :constructor), :explicit)).to eq(norm(protected_endpoint.merge(cache_ttl_ms: 1000)))
+  end
+
+  describe 'protocol_versions' do
+    it 'accepts a String or an Array and orders newest first' do
+      expect(norm(protocol_versions: '2026-07-28')[:protocol_versions]).to eq(%w[2026-07-28])
+      expect(norm(protocol_versions: %w[2024-11-05 2026-07-28 2024-11-05])[:protocol_versions]).to eq(%w[2026-07-28 2024-11-05])
+    end
+
+    it 'names the supported revisions when one is not' do
+      expect { norm(protocol_versions: %w[2025-11-25]) }
+        .to raise_error(ArgumentError, /"2025-11-25" not supported\. Supported: 2026-07-28, 2024-11-05/)
+    end
+
+    [[], [nil], 20_260_728].each do |invalid|
+      it "refuses #{invalid.inspect}" do
+        expect { norm(protocol_versions: invalid) }.to raise_error(ArgumentError, /protocol_versions must be/)
+      end
+    end
   end
 
   describe 'authenticator' do
@@ -142,6 +161,68 @@ RSpec.describe Otto::MCP::OptionRules do
       expect { norm(protected_endpoint.merge(authorization_servers: [])) }.to raise_error(ArgumentError, /authorization_servers must be/)
       expect { norm(protected_endpoint.merge(authorization_servers: ['auth.example.com'])) }
         .to raise_error(ArgumentError, /authorization_servers must be an absolute/)
+    end
+  end
+
+  describe 'allowed_origins' do
+    it 'normalizes case and accepts a single String' do
+      expect(norm(allowed_origins: 'HTTPS://App.Example.com')[:allowed_origins]).to eq(['https://app.example.com'])
+    end
+
+    it 'accepts an empty list, which admits no browser origin' do
+      expect(norm(allowed_origins: [])[:allowed_origins]).to eq([])
+    end
+
+    ['https://app.example.com/', 'https://app.example.com/path', 'app.example.com', '*', 'https://app.example.com?x=1', 7].each do |invalid|
+      it "refuses #{invalid.inspect}" do
+        expect { norm(allowed_origins: [invalid]) }.to raise_error(ArgumentError, %r{scheme://host\[:port\]})
+      end
+    end
+  end
+
+  describe 'request_state_secret' do
+    it 'needs at least 32 bytes and does not print what it was given' do
+      expect { norm(request_state_secret: 'too-short-to-use') }
+        .to raise_error(ArgumentError) { |error| expect(error.message).not_to include('too-short-to-use') }
+      expect(norm(request_state_secret: 's' * 32)[:request_state_secret]).to eq('s' * 32)
+    end
+
+    it 'is not printed when two spellings of it disagree' do
+      first  = 'first-secret-0123456789abcdefghijkl'
+      second = 'second-secret-0123456789abcdefghijk'
+
+      [{ request_state_secret: first, mcp_request_state_secret: second },
+       { request_state_secret: first, 'request_state_secret' => second }].each do |opts|
+        expect { norm(opts) }.to raise_error(ArgumentError) { |error|
+          expect(error.message).to include('Conflicting MCP options', '[REDACTED]')
+          expect(error.message).not_to include(first, second)
+        }
+      end
+    end
+
+    it 'is redacted in the options Otto keeps' do
+      otto = Otto.new(nil, mcp_request_state_secret: 's3cr3t' * 8)
+
+      expect(otto.option.inspect).not_to include('s3cr3t')
+    end
+  end
+
+  describe 'server_info, instructions and cache_ttl_ms' do
+    it 'accepts Symbol or String keys for server_info' do
+      expect(norm(server_info: { name: 'Onetime Secret', 'version' => '1.2.3', title: 'Secrets' })[:server_info])
+        .to eq('name' => 'Onetime Secret', 'version' => '1.2.3', 'title' => 'Secrets')
+    end
+
+    [{}, { name: 'N' }, { name: 'N', version: 1 }, { name: ' ', version: '1' }, { name: 'N', version: '1', url: 'x' }, 'N 1'].each do |invalid|
+      it "refuses #{invalid.inspect} as server_info" do
+        expect { norm(server_info: invalid) }.to raise_error(ArgumentError, /server_info must be a Hash/)
+      end
+    end
+
+    it 'refuses blank instructions and a negative or fractional ttl' do
+      expect { norm(instructions: ' ') }.to raise_error(ArgumentError, /instructions must be a non-blank String/)
+      expect { norm(cache_ttl_ms: -1) }.to raise_error(ArgumentError, /cache_ttl_ms must be an Integer of 0 or more/)
+      expect { norm(cache_ttl_ms: 1.5) }.to raise_error(ArgumentError, /cache_ttl_ms must be an Integer of 0 or more/)
     end
   end
 end

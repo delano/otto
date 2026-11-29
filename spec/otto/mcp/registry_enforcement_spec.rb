@@ -134,6 +134,13 @@ RSpec.describe Otto::MCP::Registry do
 
       expect(registry.call_tool('status', {}, env_for)).to eq(content: [{ type: 'text', text: 'queued' }])
     end
+
+    it 'passes an input request through unchanged' do
+      request = Otto::MCP::InputRequired.url('handoff', url: 'https://example.com/h', message: 'Enter it.')
+      declare('status', output_schema: output_schema) { |_arguments, _env| request }
+
+      expect(registry.call_tool('status', {}, env_for)).to be(request)
+    end
   end
 
   describe 'Otto::MCP::ToolError' do
@@ -227,6 +234,17 @@ RSpec.describe Otto::MCP::Registry do
       2.times { |n| registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { n.to_s }) }
 
       expect(registry.read_resource('docs/a').dig(:contents, 0, :text)).to eq('1')
+    end
+  end
+
+  describe 'a resource handler that returns an input request' do
+    it 'fails the read without printing the state it was given' do
+      request = Otto::MCP::InputRequired.url('k', url: 'https://example.com/h', message: 'Enter it.', state: { 'internal' => 'value' })
+      registry.register_resource('docs/asks', 'asks', 'Asks', 'text/plain', -> { request })
+
+      expect { registry.read_resource('docs/asks') }.to raise_error(Otto::MCP::InputRequestError) { |error|
+        expect(error.message).not_to include('internal')
+      }
     end
   end
 

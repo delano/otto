@@ -46,6 +46,10 @@ class Otto
       end
     end
 
+    # Raised when a +requestState+ value fails verification: it was altered,
+    # it expired, or it was issued to another principal or for another request.
+    class InvalidRequestStateError < Otto::BadRequestError; end
+
     # Raised when a tool's return value does not conform to its output schema.
     # The value is withheld from the client.
     class OutputValidationError < StandardError
@@ -71,5 +75,10 @@ class Otto
         set_backtrace(original.backtrace)
       end
     end
+
+    # Raised when a tool answers with an input request the endpoint cannot
+    # deliver safely, such as a URL elicitation with no verified caller to
+    # bind it to.
+    class InputRequestError < StandardError; end
   end
 end

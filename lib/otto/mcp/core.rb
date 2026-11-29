@@ -31,6 +31,8 @@ class Otto
       # @option options [Boolean] :enable_rate_limiting Enable rate limiting (default: true)
       # @option options [Integer] :requests_per_minute MCP endpoint limit (default: 60)
       # @option options [Integer] :tools_per_minute tools/call limit (default: 20)
+      # @option options [Array<String>, String] :protocol_versions MCP
+      #   revisions to serve (default: '2024-11-05')
       # @option options [#call] :authenticator takes (token, env) and returns
       #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise
       # @option options [String] :resource_uri Canonical URI of this endpoint;
@@ -39,6 +41,15 @@ class Otto
       #   tokens this endpoint accepts
       # @option options [Array<String>] :scopes_supported Scopes named in the
       #   challenge to an unauthenticated request and in the metadata document
+      # @option options [Array<String>] :allowed_origins Origins a browser
+      #   may call the endpoint from
+      # @option options [String] :request_state_secret Key material, at least
+      #   32 bytes, for the requestState of input requests
+      # @option options [Hash] :server_info name and version reported to clients
+      # @option options [String] :instructions Guidance for the model, sent
+      #   in server/discover
+      # @option options [Integer] :cache_ttl_ms How long clients may reuse
+      #   list and discover results (default: 0)
       # @example
       #   otto.enable_mcp!(http_endpoint: '/api/mcp', auth_tokens: ['secret'])
       def enable_mcp!(options = {})

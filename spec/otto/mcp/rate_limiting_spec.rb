@@ -327,6 +327,39 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
         expect(status).to eq(429)
         expect(JSON.parse(body.join)).to include('jsonrpc' => '2.0')
       end
+
+      # 2026-07-28 has no null id; 2024-11-05 clients read id: null.
+      describe 'the id of the JSON-RPC 429' do
+        def throttled_body(path)
+          JSON.parse(Rack::Attack.throttled_responder.call(bare_request(path, 'rack.attack.match_data' => match_data))[2].join)
+        end
+
+        it 'is null for an endpoint that serves 2024-11-05' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a')
+
+          expect(throttled_body('/a')).to include('id' => nil)
+        end
+
+        it 'is left out for an endpoint that serves only 2026-07-28' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_omit_null_id: true)
+
+          expect(throttled_body('/a')).not_to have_key('id')
+        end
+
+        it 'stays null when another application serves 2024-11-05 at the same path' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_omit_null_id: true)
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a')
+
+          expect(throttled_body('/a')).to include('id' => nil)
+        end
+
+        it 'is decided by the revisions enable_mcp! was given' do
+          otto = Otto.new
+          otto.enable_mcp!(protocol_versions: '2026-07-28', allow_unauthenticated: true)
+
+          expect(otto.security_config.rate_limiting_config).to include(mcp_omit_null_id: true)
+        end
+      end
     end
 
     # The router dispatches on PATH_INFO alone. Under `map '/api' { run otto }`

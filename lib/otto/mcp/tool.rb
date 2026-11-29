@@ -44,10 +44,14 @@ class Otto
       attr_reader :name, :title, :description, :input_schema, :output_schema, :scopes, :annotations, :handler
 
       # Build the tool a +TOOL+ route line or a positional registration
-      # describes. Nothing is validated or enforced.
+      # describes. Nothing is enforced. An input schema with an
+      # +x-mcp-header+ annotation is refused, as for a declared tool, since
+      # it would be advertised to clients.
       #
       # @return [Otto::MCP::Tool]
+      # @raise [ArgumentError] if the input schema uses x-mcp-header
       def self.undeclared(name, description, input_schema, handler)
+        Schema.reject_header!(input_schema, "MCP tool #{name} input_schema")
         allocate.tap { |tool| tool.send(:initialize_undeclared, name, description, input_schema, handler) }
       end
 
@@ -95,6 +99,7 @@ class Otto
         @description = text!(description, "MCP tool #{name} description")
         @handler     = handler!(handler)
         @scopes      = self.class.normalize_scopes(scopes.nil? ? [] : scopes, "MCP tool #{name}")
+        @scopes_stated = !scopes.nil?
         @annotations = annotations.nil? ? nil : annotations!(annotations)
 
         Validator.ensure_available!
@@ -108,6 +113,12 @@ class Otto
       # @return [Boolean] true when Otto enforces this tool's schemas
       def declared?
         @declared
+      end
+
+      # @return [Boolean] true when the definition gave +scopes:+, which
+      #   +scopes: []+ does and an omitted or nil +scopes:+ does not
+      def scopes_stated?
+        @scopes_stated == true
       end
 
       # @param auth [Otto::MCP::Auth::Context, nil] the verified caller
@@ -236,7 +247,7 @@ class Otto
           copy = plain(schema, label)
           raise ArgumentError, "#{label} must have type \"object\" at its root" unless copy['type'] == 'object'
 
-          normalize(close_root(copy), label)
+          normalize(close_root(copy, label), label)
         end
 
         # @return [Hash] a deep-frozen, String-keyed copy. A root whose type
@@ -244,12 +255,22 @@ class Otto
         #   unless it says otherwise.
         def self.output(schema, label)
           copy = plain(schema, label)
-          normalize(Array(copy['type']).include?('object') ? close_root(copy) : copy, label)
+          normalize(Array(copy['type']).include?('object') ? close_root(copy, label) : copy, label)
         end
 
-        def self.close_root(copy)
+        # In a dialect before 2019-09 a +$ref+ makes the keywords beside it
+        # ignored, so a root with one could not be closed and would not be
+        # checked as an object. Such a root fails the registration. The
+        # message does not name the dialect, which could be a URL with a
+        # password in it.
+        def self.close_root(copy, label)
           unevaluated = !copy.key?('$schema') || UNEVALUATED_DIALECTS.include?(copy['$schema'])
-          closers     = unevaluated ? ROOT_CLOSERS : %w[additionalProperties]
+          if !unevaluated && copy.key?('$ref')
+            raise ArgumentError, "#{label} has $ref at its root, and its $schema ignores the keywords beside a " \
+                                 '$ref there. Move the $ref into allOf, or use 2020-12'
+          end
+
+          closers = unevaluated ? ROOT_CLOSERS : %w[additionalProperties]
           return copy if closers.any? { |keyword| copy.key?(keyword) }
 
           composed = unevaluated && COMPOSING.any? { |keyword| copy.key?(keyword) }
@@ -258,11 +279,18 @@ class Otto
         end
         private_class_method :close_root
 
-        # @return [Hash] a deep-frozen, String-keyed copy
+        # @return [Hash] a deep-frozen, String-keyed copy. A +$schema+
+        #   dialect json_schemer does not know is never fetched, whatever
+        #   json_schemer is configured to do (see
+        #   {Otto::MCP::Validator.schemer_options}): it fails the check.
         def self.normalize(schema, label)
           copy = plain(schema, label)
           reject_unsupported!(copy, label)
-          raise ArgumentError, "#{label} is not a valid JSON Schema" unless usable(label) { JSONSchemer.valid_schema?(copy) }
+          # json_schemer builds each meta-schema once, from its global
+          # configuration, which can tell it to insert defaults into what it
+          # checks. It checks a copy, so the schema Otto keeps is as given.
+          valid = usable(label) { JSONSchemer.valid_schema?(plain(copy, label), **Validator.schemer_options) }
+          raise ArgumentError, "#{label} is not a valid JSON Schema" unless valid
 
           JSON.parse(JSON.generate(copy), freeze: true)
         end
@@ -272,24 +300,59 @@ class Otto
         #   registration and not the first call that reaches it. A +pattern+
         #   is read as an ECMA-262 regular expression, so +^+ and +$+ match at
         #   the start and end of the string only, and not beside a newline in
-        #   it, as they would in a Ruby one.
+        #   it, as they would in a Ruby one. A reference that is not inside
+        #   the schema is never fetched, and no other global json_schemer
+        #   setting applies (see {Otto::MCP::Validator.schemer_options}).
         def self.compile(schema, label)
-          usable(label) do
-            JSONSchemer.schema(schema, regexp_resolver: 'ecma').tap do |compiled|
-              references(schema).each { |reference| compiled.ref(reference) }
-              compiled.validate({}).first
+          targets  = nil
+          compiled = usable(label) do
+            JSONSchemer.schema(schema, **Validator.schemer_options).tap do |built|
+              targets = resolve_references(built)
+              built.validate({}).first
             end
           end
+          # A reference can point into a value that is not a subschema, such
+          # as one under an unknown keyword, and json_schemer then reads that
+          # value as one. The walk in .reject_header! follows only pointers,
+          # so each target json_schemer resolved is checked too.
+          targets.each { |target| reject_header!(target.value, label) }
+          compiled
         end
 
-        def self.references(node)
-          case node
-          when Hash then node.flat_map { |key, value| key == '$ref' && value.is_a?(String) ? [value] : references(value) }
-          when Array then node.flat_map { |value| references(value) }
-          else []
+        # Resolves each reference as validation will: against the schema
+        # resource it is in, which an +$id+ below the root begins. That is
+        # every keyword json_schemer resolves to a schema: +$ref+,
+        # +$dynamicRef+ and the +$recursiveRef+ of 2019-09. The walk is over
+        # json_schemer's parsed form, which has a subschema only where the
+        # schema's dialect puts one, so a +$ref+ key in a value such as a
+        # +const+ is not a reference. The target of a reference is walked
+        # too, since json_schemer builds one outside the parsed form, such as
+        # a value under an unknown keyword, only when it is asked for.
+        #
+        # @return [Array<JSONSchemer::Schema>] the targets it resolved
+        def self.resolve_references(compiled)
+          pending = [compiled]
+          seen    = {}.compare_by_identity
+          targets = []
+          until pending.empty?
+            case (node = pending.pop)
+            when JSONSchemer::Schema
+              pending.concat(node.parsed.values) unless seen.key?(node)
+              seen[node] = true
+            when JSONSchemer::Keyword
+              if node.respond_to?(:ref_schema)
+                targets << node.ref_schema
+                pending << node.ref_schema
+              else
+                pending << node.parsed
+              end
+            when Hash then pending.concat(node.values)
+            when Array then pending.concat(node)
+            end
           end
+          targets
         end
-        private_class_method :references
+        private_class_method :resolve_references
 
         # json_schemer raises its own StandardError subclasses for a dialect
         # or reference it cannot resolve. They become a registration failure.
@@ -309,24 +372,112 @@ class Otto
         end
         private_class_method :plain
 
-        # A schema that names an HTTP header for an argument obliges the
-        # server to check that header against the body on every call, which
-        # Otto does not do. A +$ref+ to a network address is never fetched,
-        # so it could not be enforced either. Both fail the registration.
-        def self.reject_unsupported!(node, label)
-          case node
-          when Hash
-            raise ArgumentError, "#{label} uses x-mcp-header, which Otto does not support" if node.key?('x-mcp-header')
+        # The keywords whose value is a reference to a schema.
+        REFERENCES = %w[$ref $dynamicRef $recursiveRef].freeze
 
-            remote = node['$ref'].is_a?(String) && node['$ref'].match?(NETWORK_REF)
-            raise ArgumentError, "#{label} has a $ref to a network address, which Otto does not fetch" if remote
+        # A reference to a network address is never fetched, so it could not
+        # be enforced. It fails the registration, and so does x-mcp-header
+        # (see {.reject_header!}).
+        def self.reject_unsupported!(schema, label)
+          reject_header!(schema, label)
+          each_subschema(schema) do |node|
+            REFERENCES.each do |keyword|
+              next unless node[keyword].is_a?(String) && node[keyword].match?(NETWORK_REF)
 
-            node.each_value { |value| reject_unsupported!(value, label) }
-          when Array
-            node.each { |value| reject_unsupported!(value, label) }
+              raise ArgumentError, "#{label} has a #{keyword} to a network address, which Otto does not fetch"
+            end
           end
         end
         private_class_method :reject_unsupported!
+
+        # A schema that names an HTTP header for an argument obliges the
+        # server to check that header against the body on every call, which
+        # Otto does not do. The subschemas a reference reaches are checked
+        # too, wherever they are, when the reference is a JSON Pointer
+        # fragment such as +#/x-shared/region+: a client that reads such a
+        # target reads the annotation in it.
+        #
+        # @param schema [Object] a JSON Schema, with String or Symbol keys
+        # @param label [String] names the schema in the error message
+        # @raise [ArgumentError] if a subschema has an x-mcp-header key
+        def self.reject_header!(schema, label)
+          seen    = {}.compare_by_identity
+          pending = [[schema, schema]]
+          until pending.empty?
+            start, resource = pending.pop
+            each_subschema(start, seen, resource) do |node, base|
+              header = node.each_key.any? { |key| key.to_s == 'x-mcp-header' }
+              raise ArgumentError, "#{label} uses x-mcp-header, which Otto does not support" if header
+
+              REFERENCES.each do |keyword|
+                target = pointer_target(base, node[keyword] || node[keyword.to_sym])
+                pending << [target, base] if target
+              end
+            end
+          end
+        end
+
+        # @param resource [Hash] the schema resource a reference is in
+        # @param reference [Object] the value of a reference keyword
+        # @return [Hash, nil] the object a JSON Pointer fragment names in
+        #   +resource+, or nil for any other reference or a pointer to
+        #   nothing
+        def self.pointer_target(resource, reference)
+          return unless reference.is_a?(String) && (reference == '#' || reference.start_with?('#/'))
+
+          tokens = reference.delete_prefix('#').split('/', -1).drop(1).map do |token|
+            URI::DEFAULT_PARSER.unescape(token).gsub('~1', '/').gsub('~0', '~')
+          end
+          target = tokens.reduce(resource) do |node, token|
+            case node
+            when Hash then node.key?(token) ? node[token] : node[token.to_sym]
+            when Array then node[Integer(token, 10)] if token.match?(/\A(?:0|[1-9]\d*)\z/)
+            end
+          end
+          target if target.is_a?(Hash)
+        end
+        private_class_method :pointer_target
+
+        # Keywords whose value is one subschema.
+        SUBSCHEMA = %w[
+          additionalProperties unevaluatedProperties items additionalItems unevaluatedItems contains
+          propertyNames not if then else contentSchema
+        ].freeze
+
+        # Keywords whose value is a list of subschemas. +items+ is one in
+        # the dialects before 2020-12.
+        SUBSCHEMA_LISTS = %w[allOf anyOf oneOf prefixItems items].freeze
+
+        # Keywords whose value maps names to subschemas. An entry of
+        # +dependencies+ can instead be a list of property names.
+        SUBSCHEMA_MAPS = %w[properties patternProperties $defs definitions dependentSchemas dependencies].freeze
+
+        # Yields the root and each subschema below it that is an object,
+        # reached through the keywords above only, with the schema resource
+        # it is in: the nearest object with an +$id+ at or above it, or the
+        # root. The value of any other keyword, such as +const+, +enum+,
+        # +default+ or +examples+, is data: a +$ref+ or an +x-mcp-header+ key
+        # in it means nothing, unless a reference points into it (see
+        # {.reject_header!}). Keys may be Strings or Symbols, as the schema of
+        # a positional registration is given.
+        def self.each_subschema(node, seen = {}.compare_by_identity, resource = node, &block)
+          return unless node.is_a?(Hash) && !seen.key?(node)
+
+          seen[node] = true
+          resource   = node if (node['$id'] || node[:$id]).is_a?(String)
+          yield node, resource
+          node.each do |keyword, value|
+            entries = case value
+                      when Hash
+                        if SUBSCHEMA_MAPS.include?(keyword.to_s) then value.values
+                        elsif SUBSCHEMA.include?(keyword.to_s) then [value]
+                        end
+                      when Array then value if SUBSCHEMA_LISTS.include?(keyword.to_s)
+                      end
+            entries&.each { |entry| each_subschema(entry, seen, resource, &block) }
+          end
+        end
+        private_class_method :each_subschema
       end
     end
   end

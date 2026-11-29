@@ -132,12 +132,46 @@ RSpec.describe Otto::MCP::BodyLimit do
     end
   end
 
-  it 'leaves out the id on an endpoint that serves 2026-07-28 only, and sends a null id otherwise' do
-    modern = build_endpoint(max_body_bytes: 100)
-    both   = build_endpoint(max_body_bytes: 100, protocol_versions: %w[2026-07-28 2024-11-05])
+  # The body has not been read, so the request's header says which revision
+  # the 413 is written for. A 2024-11-05 error has an id, so a request under
+  # that revision gets an empty body.
+  describe 'the body of the 413' do
+    def refusal(app, header)
+      env = padded_env(200)
+      header.nil? ? env.delete('HTTP_MCP_PROTOCOL_VERSION') : env['HTTP_MCP_PROTOCOL_VERSION'] = header
+      status, headers, body = app.call(env)
+      [status, headers['content-type'], body.to_a.join]
+    end
 
-    expect(JSON.parse(modern.call(padded_env(200))[2].to_a.join)).not_to have_key('id')
-    expect(JSON.parse(both.call(padded_env(200))[2].to_a.join)).to include('id' => nil)
+    it 'has no id on an endpoint that serves only 2026-07-28, whatever the header' do
+      modern = build_endpoint(max_body_bytes: 100)
+
+      [nil, '2024-11-05', '2026-07-28'].each do |header|
+        status, content_type, text = refusal(modern, header)
+
+        expect([status, content_type]).to eq([413, 'application/json'])
+        expect(JSON.parse(text)).not_to have_key('id')
+      end
+    end
+
+    it 'is empty on an endpoint that serves only 2024-11-05, whatever the header' do
+      legacy = build_endpoint(max_body_bytes: 100, protocol_versions: '2024-11-05')
+
+      [nil, '2024-11-05', '2026-07-28'].each do |header|
+        expect(refusal(legacy, header)).to eq([413, nil, ''])
+      end
+    end
+
+    it 'goes by the request header on an endpoint that serves both' do
+      both = build_endpoint(max_body_bytes: 100, protocol_versions: %w[2026-07-28 2024-11-05])
+
+      modern = JSON.parse(refusal(both, '2026-07-28')[2])
+
+      expect(modern).to include('error' => include('code' => 413))
+      expect(modern).not_to have_key('id')
+      expect(refusal(both, nil)).to eq([413, nil, ''])
+      expect(refusal(both, '2024-11-05')).to eq([413, nil, ''])
+    end
   end
 
   it 'does not apply to other paths' do

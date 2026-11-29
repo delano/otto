@@ -35,7 +35,7 @@ class Otto
         when :protocol_versions then protocol_versions(value)
         when :hosted then boolean(key, value)
         when :authenticator then callable(key, value)
-        when :resource_uri then http_uri(key.to_s, value)
+        when :resource_uri then published_url(key.to_s, value)
         when :authorization_servers then authorization_servers(value)
         when :scopes_supported then Tool.normalize_scopes(list(key, value), 'MCP scopes_supported')
         when :allowed_origins then origins(value)
@@ -147,8 +147,9 @@ class Otto
       end
       private_class_method :check_hosted_urls!
 
-      # Called with a URL that http_uri has accepted. The authority is read
-      # from the String, since URI drops an empty userinfo such as https://@host.
+      # Called with a URL that published_url has accepted. The authority is
+      # read from the String, since URI drops an empty userinfo such as
+      # https://@host.
       def self.https_without_userinfo?(url)
         URI.parse(url).is_a?(URI::HTTPS) && !url[%r{\A[^:]+://([^/?#]*)}, 1].include?('@')
       end
@@ -197,27 +198,47 @@ class Otto
         listed  = entries.is_a?(Array) && !entries.empty?
         raise ArgumentError, "MCP authorization_servers must be a String or a non-empty Array of Strings, got #{value.class}" unless listed
 
-        entries.each_with_index.map { |url, index| http_uri("authorization_servers[#{index}]", url) }.freeze
+        entries.each_with_index.map { |url, index| published_url("authorization_servers[#{index}]", url, issuer: true) }.freeze
       end
       private_class_method :authorization_servers
 
-      # @param label [String] the option, or the entry and its index
-      def self.http_uri(label, value)
-        uri = value.is_a?(String) ? URI.parse(value) : nil
-        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && uri.fragment.nil?
+      # Hosts at which an endpoint that is not hosted accepts an http
+      # resource URI or authorization server, for development.
+      LOOPBACK_HOSTS = %w[localhost 127.0.0.1 [::1]].freeze
 
-        raise_not_http_uri!(label, value)
+      # Otto's rules for the URLs published in the protected resource
+      # metadata: an absolute https URI with a host and no fragment, and for
+      # an authorization server (an issuer) no query either. http is
+      # accepted for a host in {LOOPBACK_HOSTS}; a hosted endpoint refuses it
+      # in {.check_hosted_urls!}.
+      #
+      # @param label [String] the option, or the entry and its index
+      # @param issuer [Boolean] true for an authorization_servers entry
+      def self.published_url(label, value, issuer: false)
+        return value.dup.freeze if value.is_a?(String) && published_url?(URI.parse(value), issuer)
+
+        raise_not_published_url!(label, value, issuer)
       rescue URI::InvalidURIError
-        raise_not_http_uri!(label, value)
+        raise_not_published_url!(label, value, issuer)
       end
-      private_class_method :http_uri
+      private_class_method :published_url
+
+      def self.published_url?(uri, issuer)
+        return false unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && uri.fragment.nil?
+        return false if issuer && !uri.query.nil?
+
+        uri.is_a?(URI::HTTPS) || LOOPBACK_HOSTS.include?(uri.host.downcase)
+      end
+      private_class_method :published_url?
 
       # Raised with no cause: a URI::InvalidURIError quotes the URL.
-      def self.raise_not_http_uri!(label, value)
+      def self.raise_not_published_url!(label, value, issuer)
         given = value.is_a?(String) ? '' : ", got #{value.class}"
-        raise ArgumentError, "MCP #{label} must be an absolute http or https URI without a fragment#{given}", cause: nil
+        raise ArgumentError,
+              "MCP #{label} must be an absolute https URI without a #{issuer ? 'query or fragment' : 'fragment'}#{given}. " \
+              'http is accepted only for localhost, 127.0.0.1 and [::1]', cause: nil
       end
-      private_class_method :raise_not_http_uri!
+      private_class_method :raise_not_published_url!
 
       # An empty Array is meaningful here: it refuses every request that has
       # an Origin header.

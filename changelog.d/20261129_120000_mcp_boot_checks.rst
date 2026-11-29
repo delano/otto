@@ -59,7 +59,8 @@ Security
 - ``hosted: true`` refuses to boot when ``resource_uri:`` or an
   ``authorization_servers:`` entry is not an https URL or has a user name or
   password in it. The error names the option or the entry's index and does
-  not print the URL. Endpoints that are not hosted still accept http.
+  not print the URL. Endpoints that are not hosted accept http only for a
+  loopback host.
 
 - The error for a ``resource_uri:`` or ``authorization_servers:`` entry that
   is not an absolute http or https URI without a fragment names the option,

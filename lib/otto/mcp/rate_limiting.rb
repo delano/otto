@@ -6,6 +6,7 @@ require 'json'
 
 require_relative '../security/rate_limiting'
 require_relative 'endpoint'
+require_relative 'error_response'
 require_relative 'errors'
 require_relative 'json_body'
 
@@ -31,9 +32,9 @@ class Otto
     class RateLimiter < Otto::Security::RateLimiting
       DEFAULT_HTTP_ENDPOINT = '/_mcp'
 
-      @endpoints       = Set.new
-      @nullable_ids    = Set.new
-      @endpoints_mutex = Mutex.new
+      @endpoints         = Set.new
+      @endpoint_versions = {}.freeze
+      @endpoints_mutex   = Mutex.new
 
       class << self
         # Every MCP endpoint configured via {.configure_rack_attack!} in this
@@ -50,34 +51,44 @@ class Otto
         def reset_endpoints!
           @endpoints_mutex.synchronize do
             @endpoints.clear
-            @nullable_ids.clear
+            @endpoint_versions = {}.freeze
           end
         end
 
         # @param endpoint [String, nil]
-        # @param omit_null_id [Boolean] true when the endpoint serves no
-        #   revision whose error responses have a null id
+        # @param protocol_versions [Array<String>, nil] the revisions the
+        #   endpoint serves (default: 2026-07-28, as for an endpoint enabled
+        #   without them)
         # @api private
-        def register_endpoint(endpoint, omit_null_id: false)
+        def register_endpoint(endpoint, protocol_versions: nil)
           return if endpoint.nil?
 
+          versions = protocol_versions || MODERN_PROTOCOL_VERSIONS
           @endpoints_mutex.synchronize do
             @endpoints << endpoint
-            @nullable_ids << endpoint unless omit_null_id
+            # Replaced rather than changed in place, so the Hash stays frozen.
+            served             = (@endpoint_versions.fetch(endpoint, []) | versions).freeze
+            @endpoint_versions = @endpoint_versions.merge(endpoint => served).freeze
           end
         end
 
-        # Whether a 429 for this request leaves out the null id: only when
-        # every endpoint registered at its path serves no revision that has
-        # one. Two applications can mount MCP at one path, and an endpoint
-        # that still serves 2024-11-05 keeps the id: null its clients read.
+        # @param endpoint [String]
+        # @return [Array<String>, nil] the revisions registered at +endpoint+
         # @api private
-        def omit_null_id?(request)
-          return true if request.env['otto.mcp.omit_null_id']
+        def registered_protocol_versions(endpoint)
+          @endpoints_mutex.synchronize { @endpoint_versions[endpoint] }
+        end
 
+        # The revisions served at the request's path, which decide the body of
+        # its 429. Two applications can mount MCP at one path, so these are
+        # the revisions of every endpoint registered there. A path with none
+        # registered is read as an endpoint enabled without them.
+        # @api private
+        def protocol_versions_for(request)
           @endpoints_mutex.synchronize do
             matching = @endpoints.select { |endpoint| Otto::MCP.endpoint_path?(request.path_info, endpoint) }
-            matching.any? && matching.none? { |endpoint| @nullable_ids.include?(endpoint) }
+            versions = matching.flat_map { |endpoint| @endpoint_versions[endpoint] }.uniq
+            versions.empty? ? MODERN_PROTOCOL_VERSIONS : versions
           end
         end
       end
@@ -90,7 +101,7 @@ class Otto
         # class registers no responder or subscriber of its own after super.
         super
 
-        register_endpoint(config[:mcp_http_endpoint], omit_null_id: config[:mcp_omit_null_id] == true)
+        register_endpoint(config[:mcp_http_endpoint], protocol_versions: config[:mcp_protocol_versions])
         configure_mcp_rules(config)
       end
 
@@ -209,28 +220,23 @@ class Otto
 
       # JSON-RPC formatted 429 for MCP requests, with the code
       # Otto::MCP::TOO_MANY_REQUESTS; the general Otto response (route
-      # response_type, then Accept header) for everything else.
+      # response_type, then Accept header) for everything else. Rack::Attack
+      # runs before the body is read, so the id is unknown.
       def self.throttled_response(request)
         return super unless mcp_request?(request)
 
         match_data = request.env['rack.attack.match_data']
         headers    = throttle_headers(match_data)
-
-        error_response = {
-          jsonrpc: '2.0',
-          id: nil,
-          error: {
-            code: Otto::MCP::TOO_MANY_REQUESTS,
-            message: 'Rate limit exceeded',
-            data: {
-              retry_after: headers['retry-after'].to_i,
-              limit: match_data[:limit],
-              period: match_data[:period],
-            },
+        error      = {
+          code: Otto::MCP::TOO_MANY_REQUESTS,
+          message: 'Rate limit exceeded',
+          data: {
+            retry_after: headers['retry-after'].to_i,
+            limit: match_data[:limit],
+            period: match_data[:period],
           },
         }
-        error_response.delete(:id) if omit_null_id?(request)
-        [429, headers, [JSON.generate(error_response)]]
+        ErrorResponse.before_id(request.env, protocol_versions_for(request), 429, error, headers)
       end
 
       # Keep one MCP-aware subscriber while allowing it to recognize every

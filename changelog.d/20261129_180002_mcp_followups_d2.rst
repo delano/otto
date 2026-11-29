@@ -1,0 +1,56 @@
+Changed
+-------
+
+- ``register_mcp_tool`` resolves each ``$ref`` against the schema resource it
+  is in, as json_schemer does when it validates. A subschema with an ``$id``
+  begins a resource, so a local reference inside it, such as
+  ``#/$defs/date``, names that subschema's own ``$defs``. Otto resolved every
+  reference against the document root, so such a reference raised
+  ``ArgumentError`` at registration, and one that only the root could resolve
+  registered and failed the first call that reached it with ``-32603``. That
+  one now raises ``ArgumentError`` at registration. A reference that resolves
+  to nothing inside the schema is not handed to a ``ref_resolver``
+  configured for json_schemer. A hosted endpoint still refuses an ``$id``
+  below the root of an output schema.
+
+- The registration checks for references, network addresses and
+  ``x-mcp-header`` read only the keywords whose values are subschemas. A
+  ``$ref``, ``$id`` or ``x-mcp-header`` key in the value of ``const``,
+  ``enum``, ``default``, ``examples`` or an unknown keyword no longer raises
+  ``ArgumentError``.
+
+Fixed
+-----
+
+- Under ``2024-11-05``, a ``tools/call`` whose ``arguments`` is given and is
+  not an object gets ``400`` and ``-32602``, and no handler runs, as under
+  ``2026-07-28``. ``null`` and ``false`` were read as an empty object, so a
+  tool with no required argument ran. Only an omitted ``arguments`` is an
+  empty object.
+
+- With ``enable_validation: false``, a ``2024-11-05`` request with
+  ``params: null`` gets ``400`` and ``-32602``, as any other ``params`` that
+  is not an object did. It was served as if ``params`` had been left out.
+
+Security
+--------
+
+- ``Otto::MCP::Registry#register_tool``, the positional registration that
+  checks no arguments, raises ``ArgumentError`` for an input schema with an
+  ``x-mcp-header`` annotation, as ``register_mcp_tool`` does. The annotation
+  was advertised in ``tools/list``, and Otto does not check the
+  ``Mcp-Param-*`` headers it asks clients to send.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` and ``docs/migrating/v2.14.0.md`` describe how
+  references are resolved, which keywords the registration checks read, and
+  the answers to ``params`` and ``arguments`` that are not objects.
+
+AI Assistance
+-------------
+
+- These follow-ups to the reviews of !322, !323 and !325 were made with AI
+  assistance. Each finding was confirmed with a probe or a failing spec
+  first.

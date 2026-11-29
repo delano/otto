@@ -55,10 +55,14 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers, request_state_secret')
     end
 
-    it 'refuses http for the resource URI or an authorization server' do
-      expect { build_hosted(resource_uri: 'http://mcp.example.com/mcp') }.to raise_error(ArgumentError, /got resource_uri\z/)
-      expect { build_hosted(authorization_servers: ['http://auth.example.com']) }
+    # Every endpoint refuses http for a host that is not a loopback host.
+    it 'refuses http for the resource URI or an authorization server, also for a loopback host' do
+      revision = { protocol_versions: '2026-07-28' }
+      expect { build_hosted(**revision, resource_uri: 'http://localhost:9292/mcp') }.to raise_error(ArgumentError, /got resource_uri\z/)
+      expect { build_hosted(**revision, authorization_servers: ['http://127.0.0.1:9393']) }
         .to raise_error(ArgumentError, /got authorization_servers\[0\]\z/)
+      expect { build_hosted(**revision, resource_uri: 'http://mcp.example.com/mcp') }
+        .to raise_error(ArgumentError, /resource_uri must be an absolute https URI/)
     end
 
     # Two Otto instances with the same options stand for two processes.
@@ -141,6 +145,23 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         .to raise_error(ArgumentError, /must be declared with register_mcp_tool/)
       expect { registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { 'a' }) }
         .to raise_error(ArgumentError, /must state scopes:/)
+    end
+
+    # Tool.new turns an omitted scopes: into [], so the scopes alone do not
+    # show whether the tool was meant for every authenticated caller.
+    it 'refuses a prebuilt tool handed straight to the registry with scopes: omitted' do
+      registry = build_hosted(protocol_versions: '2026-07-28').mcp_server.protocol.registry
+      tool     = Otto::MCP::Tool.new(name: 't', handler: ->(_a, _e) { {} }, **definition.except(:scopes))
+
+      expect { registry.add_tool(tool) }.to raise_error(ArgumentError, 'MCP tool t on a hosted endpoint must state scopes:')
+      expect(registry.tool?('t')).to be(false)
+    end
+
+    it 'takes a prebuilt tool handed straight to the registry with scopes: []' do
+      app = build_hosted(protocol_versions: '2026-07-28')
+      app.mcp_server.protocol.registry.add_tool(Otto::MCP::Tool.new(name: 't', handler: ->(_a, _e) { {} }, **definition))
+
+      expect(modern_call(app, 'tools/list', token: 'token-reader')[2].dig('result', 'tools').map { |tool| tool['name'] }).to eq(%w[t])
     end
 
     # Route lines load into a server that exists but is not enabled yet, for

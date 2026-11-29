@@ -53,6 +53,23 @@ class Otto
     # it expired, or it was issued to another principal or for another request.
     class InvalidRequestStateError < Otto::BadRequestError; end
 
+    # Raised by {Otto::MCP::Registry#invoke_tool}, when the caller asks for
+    # it, for arguments that fail a declared tool's input schema. The
+    # 2024-11-05 handler answers it with -32602; under 2026-07-28 such
+    # arguments are a tool result with +isError: true+.
+    # @api private
+    class InvalidArgumentsError < StandardError
+      # @return [Array<String>] one message per violation, naming the
+      #   location and the rule but never the value
+      attr_reader :violations
+
+      # @param violations [Array<String>]
+      def initialize(violations)
+        @violations = violations.dup.freeze
+        super('Invalid arguments')
+      end
+    end
+
     # Raised when a tool's return value does not conform to its output schema.
     # The value is withheld from the client.
     class OutputValidationError < StandardError

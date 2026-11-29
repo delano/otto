@@ -6,6 +6,7 @@ require 'json'
 require 'rack/utils'
 
 require_relative '../endpoint'
+require_relative '../error_response'
 require_relative '../errors'
 require_relative 'context'
 require_relative '../../core/redacted_inspect'
@@ -85,9 +86,15 @@ class Otto
         # that did not pass through this middleware.
         VOUCHER_ENV_KEY = 'otto.mcp.auth.voucher'
 
-        def initialize(app, security_config = nil)
-          @app             = app
-          @security_config = security_config
+        # @param app [#call]
+        # @param security_config [Otto::Security::Config, nil] whose mcp_auth
+        #   is the authenticator
+        # @param protocol_versions [Array<String>] the revisions the endpoint
+        #   serves, which decide the body of the 401
+        def initialize(app, security_config = nil, protocol_versions: MODERN_PROTOCOL_VERSIONS)
+          @app               = app
+          @security_config   = security_config
+          @protocol_versions = protocol_versions
         end
 
         def call(env)
@@ -134,22 +141,15 @@ class Otto
           Otto::MCP.endpoint_path?(env['PATH_INFO'], endpoint)
         end
 
-        # Both responses have the code Otto::MCP::UNAUTHORIZED, outside the
-        # JSON-RPC range. A static-token endpoint's response has a null id
-        # unless the endpoint serves no revision that has one. An endpoint
-        # with an authenticator adds the challenge that tells an OAuth client
-        # where the endpoint's metadata is and which scopes to request, and
-        # its error object has no id member.
+        # The body has not been read, so the id is unknown. Both responses
+        # have the code Otto::MCP::UNAUTHORIZED, outside the JSON-RPC range,
+        # when they have a body. An endpoint with an authenticator adds the
+        # challenge that tells an OAuth client where the endpoint's metadata
+        # is and which scopes to request.
         def unauthorized_response(env, auth)
-          headers = { 'content-type' => 'application/json' }
           error   = { code: Otto::MCP::UNAUTHORIZED, message: 'Unauthorized', data: 'Valid token required' }
-          unless auth.respond_to?(:challenge)
-            body = env['otto.mcp.omit_null_id'] ? { jsonrpc: '2.0', error: error } : { jsonrpc: '2.0', id: nil, error: error }
-            return [401, headers, [JSON.generate(body)]]
-          end
-
-          headers['www-authenticate'] = auth.challenge(env)
-          [401, headers, [JSON.generate({ jsonrpc: '2.0', error: error })]]
+          headers = auth.respond_to?(:challenge) ? { 'www-authenticate' => auth.challenge(env) } : {}
+          ErrorResponse.before_id(env, @protocol_versions, 401, error, headers)
         end
       end
     end

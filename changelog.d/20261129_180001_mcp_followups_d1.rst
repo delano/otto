@@ -1,0 +1,48 @@
+Changed
+-------
+
+- On every MCP endpoint, ``resource_uri:`` and each
+  ``authorization_servers:`` entry must be https. An endpoint that is not
+  hosted also accepts http for ``localhost``, ``127.0.0.1`` and ``[::1]``,
+  for development. An ``authorization_servers:`` entry must have no query.
+  These are Otto's rules. The error names the option or the entry's index and
+  does not print the URL.
+
+- ``Otto::MCP::Auth::Context`` copies ``claims:`` and freezes every Hash,
+  Array and String in the copy, at every depth, and copies the Strings it is
+  given for its other members before freezing them. It used to freeze the
+  authenticator's own Hash and Strings and leave the values in ``claims:``
+  unfrozen.
+
+- ``Otto::MCP::Tool#scopes_stated?`` tells whether a tool was built with
+  ``scopes:``. ``Tool.new`` reads an omitted ``scopes:`` as ``[]``.
+
+Security
+--------
+
+- The MCP endpoint keeps a frozen copy of ``http_endpoint``. The guards
+  compared the caller's String, so changing it after ``enable_mcp!`` or
+  ``Otto.new`` and before the first request left the route served without
+  the token check.
+
+- ``#inspect`` and ``pp`` of ``Otto::MCP::Auth::BearerAuth``, and of the
+  option Hash for ``authenticator:`` and ``mcp_authenticator:``, show the
+  authenticator as ``[REDACTED]``. Its own ``#inspect`` could print its key
+  through ``Otto#inspect``, the security config or the MCP server.
+
+- On a ``hosted: true`` endpoint, ``Registry#add_tool`` refuses a tool built
+  without ``scopes:``, which was open to every authenticated caller.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` and ``docs/migrating/v2.14.0.md`` describe the URL
+  rules, the copy of ``claims:``, the redacted authenticator, the endpoint
+  copy and the hosted registry check.
+
+AI Assistance
+-------------
+
+- These follow-ups to the review of the MCP stack were made with AI
+  assistance. Each finding was confirmed with a probe or a failing spec
+  before it was fixed.

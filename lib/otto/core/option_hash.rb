@@ -9,7 +9,7 @@ class Otto
     # The Hash behind Otto#option. freeze_configuration! deep-freezes it, and
     # Ruby's FrozenError message embeds #inspect of the frozen receiver, so a
     # late write such as otto.option[:x] = 1 would print every option,
-    # including the MCP bearer tokens.
+    # including the MCP bearer tokens and the MCP callables.
     #
     # .build and every Hash method that can store a value under a key (#[]=,
     # #store, #merge!, #update, #replace, #transform_values!,
@@ -20,12 +20,16 @@ class Otto
     # whatever their value. It is still a Hash, and the token values are
     # still an Array, a Set or a String.
     class OptionHash < Hash
-      # Option keys whose values are MCP bearer tokens, in both spellings a
+      # Option keys whose values are MCP bearer tokens, key material or one
+      # of the MCP callables (the authenticator, the rate limit counter and
+      # the audit callable), whose own #inspect can print what they were
+      # built with, such as a key or a store's password, in both spellings a
       # caller may use (see Otto::MCP::Options::OPTION_ALIASES).
       def self.secret_keys
         @secret_keys ||= (
           Otto::MCP::Options::OPTION_ALIASES.fetch(:auth_tokens) +
-          Otto::MCP::Options::EXTENDED_ALIASES.fetch(:request_state_secret)
+          Otto::MCP::Options::EXTENDED_ALIASES.values_at(:request_state_secret, :authenticator, :rate_limit_counter,
+            :audit).flatten
         ).flat_map { |key| [key, key.to_s] }.freeze
       end
 

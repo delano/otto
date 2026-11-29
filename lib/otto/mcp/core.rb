@@ -22,7 +22,8 @@ class Otto
       # this method always enables the HTTP endpoint, so it cannot honour them.
       #
       # @param options [Hash] MCP configuration options
-      # @option options [String] :http_endpoint HTTP endpoint path (default: '/_mcp')
+      # @option options [String] :http_endpoint HTTP endpoint path, of which
+      #   Otto keeps a frozen copy (default: '/_mcp')
       # @option options [Array<String>, String] :auth_tokens Bearer tokens required
       #   on the MCP endpoint (default: none, which logs a warning)
       # @option options [Boolean] :allow_unauthenticated Acknowledge an
@@ -35,21 +36,25 @@ class Otto
       #   revisions to serve (default: '2026-07-28'; '2024-11-05' only when
       #   named, which hosted refuses)
       # @option options [#call] :authenticator takes (token, env) and returns
-      #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise
+      #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise.
+      #   Otto's #inspect output shows it as [REDACTED].
       # @option options [Boolean] :hosted Require the authenticator, resource
       #   URI, https URLs, request state secret and declared tools a public
       #   endpoint needs (default: false)
       # @option options [String] :resource_uri Canonical URI of this endpoint;
-      #   a token must have been issued for it. https when hosted.
+      #   a token must have been issued for it. https with no fragment; http
+      #   is accepted for localhost, 127.0.0.1 and [::1] when not hosted.
       # @option options [Array<String>] :authorization_servers Issuers of the
       #   tokens this endpoint accepts; a token whose issuer is not one of
-      #   them is refused. https when hosted.
+      #   them is refused. Each https with no query or fragment; http is
+      #   accepted for localhost, 127.0.0.1 and [::1] when not hosted.
       # @option options [Array<String>] :scopes_supported Scopes named in the
       #   challenge to an unauthenticated request and in the metadata document
       # @option options [Array<String>] :allowed_origins Origins a browser
-      #   may call the endpoint from. Every endpoint answers 403 to a request
-      #   whose Origin header is not listed, and passes one without the
-      #   header (default: [])
+      #   may call the endpoint from, compared without case or the scheme's
+      #   default port (443 for https, 80 for http). Every endpoint answers
+      #   403 to a request whose Origin header is not listed, and passes one
+      #   without the header (default: [])
       # @option options [String] :request_state_secret Key material, at least
       #   32 bytes, for the requestState of input requests (default: generated
       #   per process; required when hosted)
@@ -68,13 +73,15 @@ class Otto
       #   increments that key's count for the current period in one operation
       #   and returns the new count; one that raises or returns anything but
       #   an Integer refuses the request with 503 (default: the increment of
-      #   Rack::Attack.cache.store when it has one)
+      #   Rack::Attack.cache.store when it has one). Otto's #inspect output
+      #   shows it as [REDACTED].
       # @option options [Integer, false] :max_body_bytes Largest request body
       #   the endpoint reads; a longer one gets 413 (default: 1048576; false
       #   turns the limit off, which hosted refuses)
       # @option options [#call] :audit takes the frozen Hash of each
       #   tools/call and resources/read audit line, with [unregistered] in
-      #   place of a tool name or resource URI the endpoint did not register
+      #   place of a tool name or resource URI the endpoint did not register.
+      #   Otto's #inspect output shows it as [REDACTED].
       # @option options [Array<String>] :input_request_origins Origins an
       #   input request URL may point to; required on a hosted endpoint that
       #   sends input requests

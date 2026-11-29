@@ -62,6 +62,15 @@ class Otto
         allow_unauthenticated: %i[allow_unauthenticated mcp_allow_unauthenticated],
       }.freeze
 
+      # The endpoint paths Otto routes as exactly that path: +/+, or
+      # +/+-separated segments of letters, digits, +-+, +.+, +_+ and +~+,
+      # with an optional trailing +/+. Otto::Route compiles a path into a
+      # regular expression and escapes only some characters, so a +:name+
+      # segment, +*+, or a character such as +?+, +[+ or +|+ makes it match
+      # other paths too.
+      # @api private
+      LITERAL_PATH = %r{\A(?:/|(?:/[A-Za-z0-9._~-]+)+/?)\z}
+
       # @api private
       SCOPES = %i[constructor explicit].freeze
 
@@ -228,6 +237,17 @@ class Otto
           unless value.is_a?(String) && value.start_with?('/')
             raise ArgumentError,
                   "MCP http_endpoint must be a String path starting with '/', got #{value.inspect}"
+          end
+
+          # The router would match any other path as a pattern, while the MCP
+          # authentication, validation and rate-limit guards compare the path
+          # exactly. A request for /acme/mcp would reach an endpoint at
+          # /:tenant/mcp, and one for /mcp an endpoint at /mcp/?, without
+          # passing any of them.
+          unless value.match?(LITERAL_PATH)
+            raise ArgumentError,
+                  "MCP http_endpoint must be a literal path of '/'-separated segments of letters, digits, " \
+                  "'-', '.', '_' and '~', got #{value.inspect}"
           end
 
           value

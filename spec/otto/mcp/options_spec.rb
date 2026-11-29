@@ -497,6 +497,32 @@ RSpec.describe Otto::MCP::Options do
     end
   end
 
+  describe 'http_endpoint' do
+    # Otto compiles a route path into a regular expression and escapes only
+    # some characters, and the MCP guards compare the path exactly, so a
+    # request for /acme/mcp reached an endpoint at /:tenant/mcp without a
+    # token, and a request for /mcp one at /mcp/?.
+    ['/:tenant/mcp', '/mcp/*', '/*', '/mcp/:id', '/a:b', '/mcp/?', '/v[12]/mcp', '/mc{1,2}p', '/a|/b',
+     '/mcp\\d', '/mcp^', '/mcp%3F', '/a//b', '//', '/mcp '].each do |pattern|
+      it "refuses #{pattern.inspect}, which is not a literal path" do
+        expect { norm(http_endpoint: pattern) }.to raise_error(ArgumentError, /http_endpoint must be a literal path/)
+        expect { described_class.normalize({ mcp_endpoint: pattern }, :constructor) }
+          .to raise_error(ArgumentError, /http_endpoint must be a literal path/)
+      end
+    end
+
+    it 'stops enable_mcp! for an endpoint the router would match as a pattern' do
+      expect { Otto.new.enable_mcp!(http_endpoint: '/mcp/?', auth_tokens: ['t']) }
+        .to raise_error(ArgumentError, /http_endpoint must be a literal path/)
+    end
+
+    ['/_mcp', '/api/v2/mcp', '/mcp.json', '/a-b_c/mcp', '/~user/mcp', '/', '/mcp/'].each do |literal|
+      it "accepts #{literal}" do
+        expect(norm(http_endpoint: literal)[:http_endpoint]).to eq(literal)
+      end
+    end
+  end
+
   describe 'conflicting aliases' do
     it 'raises when two aliases disagree' do
       expect { norm(http_endpoint: '/a', mcp_endpoint: '/b') }

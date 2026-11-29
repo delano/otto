@@ -541,6 +541,18 @@ RSpec.describe Otto::MCP::Options do
         expect(norm(http_endpoint: literal)[:http_endpoint]).to eq(literal)
       end
     end
+
+    described_class::SCOPES.each do |scope|
+      it "returns a frozen copy of the caller's String under the #{scope} scope" do
+        path     = +'/api/mcp'
+        endpoint = described_class.normalize({ mcp_endpoint: path }, scope)[:http_endpoint]
+        path.replace('/elsewhere')
+
+        expect(endpoint).to eq('/api/mcp')
+        expect(endpoint).to be_frozen
+        expect(path).not_to be_frozen
+      end
+    end
   end
 
   describe 'conflicting aliases' do

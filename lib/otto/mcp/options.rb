@@ -329,7 +329,10 @@ class Otto
                   "'-', '.', '_' and '~', got #{value.inspect}"
           end
 
-          value
+          # A frozen copy: the route keeps its own copy of the path, and the
+          # guards compare this one, so a later change to the caller's String
+          # must not reach it.
+          String.new(value).freeze
         else
           OptionRules.coerce(key, value)
         end

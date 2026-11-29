@@ -228,7 +228,11 @@ name can be registered once. A definition that Otto cannot enforce raises
 `ArgumentError` at registration: an invalid JSON Schema, a `$ref` that does
 not resolve inside the schema, a `$ref` to a network address, or an
 `x-mcp-header` annotation. Otto does not fetch remote schemas and does not
-implement the `Mcp-Param-*` request headers.
+implement the `Mcp-Param-*` request headers. Otto compiles and checks tool
+schemas with json_schemer options of its own, so nothing set with
+`JSONSchemer.configure`, such as a `ref_resolver`, a default `meta_schema` or
+`insert_property_defaults`, applies to them. A `$schema` dialect that
+json_schemer does not know raises `ArgumentError` and is not fetched.
 `Otto::MCP::Registry#register_tool`, which takes a name, a description, an
 input schema and a handler and checks no arguments, refuses an
 `x-mcp-header` annotation in the same way, since it advertises the schema as
@@ -266,13 +270,31 @@ On every call to a declared tool:
    dialect older than 2019-09 ignores `unevaluatedProperties`, so there every
    root gets `additionalProperties: false`, even one that states
    `unevaluatedProperties`. Set
-   `additionalProperties: true` to accept other arguments. A call with invalid
-   arguments returns a tool result with `isError: true` whose text names each
-   location and rule, and never a value:
+   `additionalProperties: true` to accept other arguments. Under
+   `2026-07-28`, a call with invalid arguments returns a tool result with
+   `isError: true` whose text names each location and rule, and never a
+   value:
 
    ```json
    {"content":[{"type":"text","text":"Invalid arguments for tool create_user: object property at `/role` is a disallowed additional property"}],"isError":true}
    ```
+
+   Under `2024-11-05` it gets `400` and `-32602`, with the message
+   `Invalid params` and the same violations as an Array in `data`:
+
+   ```json
+   {"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":["object property at `/role` is a disallowed additional property"]}}
+   ```
+
+   The handler does not run under either revision. The
+   [`2024-11-05` text](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2024-11-05/server/tools.mdx)
+   lists "Invalid arguments" under "**Protocol Errors**: Standard JSON-RPC
+   errors for issues like:" (lines 231 to 233). It also lists "Invalid input
+   data" under "**Tool Execution Errors**" (lines 236 to 238). Otto reads
+   arguments that fail the input schema as the first. The
+   [`2026-07-28` text](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/server/tools.mdx)
+   lists "Input validation errors (e.g., date in wrong format, value out of
+   range)" under "**Tool Execution Errors**" (lines 765 to 767).
 
 2. **With an `output_schema`, the return value is checked before it is sent.**
    Otto converts the value to JSON types and returns it as `structuredContent`
@@ -494,7 +516,9 @@ How Otto treats the request and the authenticator's answer:
   not frozen.
 - `#inspect` of the auth object in `otto.security_config.mcp_auth`, of the MCP
   server and of `otto.option` shows the authenticator as `[REDACTED]`, since
-  its own `#inspect` can print the key it verifies with.
+  its own `#inspect` can print the key it verifies with. The same goes for a
+  `rate_limit_counter:` and an `audit:` callable, and for the key the caller
+  limits derive from `request_state_secret:`.
 
 An authenticator passed to `Otto.new` as `mcp_authenticator:` is frozen with
 the rest of the options at the first request, as authentication strategies
@@ -643,11 +667,11 @@ What Otto does for a request under this revision:
   sends such a name in the Base64 form.
 - **Ids.** An error returns the request's `id` when the body has been read
   and the `id` is a String or an Integer. Otherwise it has no `id` member,
-  since that revision has no null id, with two exceptions on an endpoint
-  that also serves `2024-11-05`: an error from the protocol handler for a
-  content type other than JSON or a body that is not JSON, and an error from
-  `enable_validation`, have a null `id` there. An error sent before the body
-  is read follows the [ids rule](#ids-before-the-body-is-read) below.
+  since that revision has no null id. On an endpoint that also serves
+  `2024-11-05`, which revision a request is served under is decided per
+  request, for an error sent before the body is read and for one sent after
+  it, as [ids before the body is read](#ids-before-the-body-is-read)
+  describes.
 - **Results.** Every result has `resultType` and names the server in
   `_meta`. Set the name and version with `server_info:`. `server/discover`
   also returns `instructions:` when that option is set.
@@ -660,7 +684,9 @@ What Otto does for a request under this revision:
   Under `2024-11-05` an unknown tool is the same, and an unknown resource is
   `404` and `-32002`. A handler failure is `-32603` with the `error_id` of the
   log entry in `data.error_id`.
-- **GET and DELETE** on the endpoint get `405`.
+- **GET and DELETE** on the endpoint get `405` with `Allow: POST`. The
+  request has no body, so the `405` follows the
+  [ids rule](#ids-before-the-body-is-read).
 - **Origin.** A request with an `Origin` header gets `403` unless the origin
   is listed in `allowed_origins:`. Every endpoint checks it, whichever
   revisions it serves. See below.
@@ -675,28 +701,35 @@ under `2024-11-05`.
 ### Ids before the body is read
 
 The Origin `403`, the body limit `413`, both `401`s, the `429` of the limits
-per IP address, and the `429` and `503` of the caller request limits are
-sent before Otto reads the body, so the request's `id` is unknown. Otto
-answers each request in one of two ways:
+per IP address, the `429` and `503` of the caller request limits, the `405`
+to `GET` and `DELETE`, and the protocol handler's `400` and `-32600` for a
+content type other than JSON are sent before Otto reads the body, so the
+request's `id` is unknown. Otto answers each request under the revision the
+request would be served under, by the rule that routes it: on an endpoint
+that serves both revisions, a request whose `MCP-Protocol-Version` header
+names any version other than `2024-11-05` is a `2026-07-28` request, and a
+request with no header, or one that names `2024-11-05`, is a `2024-11-05`
+request. Only the header is known before the body is read, so the version in
+`_meta` plays no part here.
 
 - **Under `2026-07-28`**, a JSON-RPC error with no `id` member. The
   [schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2026-07-28/schema.ts#L298-L302)
   declares the member of `JSONRPCErrorResponse` as `id?: RequestId`. An
-  endpoint that serves only `2026-07-28` answers every request this way. An
-  endpoint that also serves `2024-11-05` answers this way a request whose
-  `MCP-Protocol-Version` header names `2026-07-28`.
+  endpoint that serves only `2026-07-28` answers every request this way.
 - **Under `2024-11-05`**, the HTTP status and its headers
-  (`WWW-Authenticate`, `Retry-After`) with an empty body and no
-  `content-type`. Every other request on an endpoint that serves `2024-11-05`
-  is answered this way. The
+  (`WWW-Authenticate`, `Retry-After`, `Allow`) with an empty body and no
+  `content-type`. An endpoint that serves only `2024-11-05` answers every
+  request this way. The
   [`2024-11-05` schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2024-11-05/schema.ts#L89-L91)
   declares the member of `JSONRPCError` as `id: RequestId` (line 91), and
   `RequestId` as `string | number` (line 53), so neither a null nor a
   missing `id` fits it.
 
 The `503` returns the `id` when the body limit has already read the body and
-its `id` is a String or an Integer. Every other error keeps the rule under
-**Ids** above.
+its `id` is a String or an Integer. Once the body is read, an error whose
+`id` is unknown, such as the parse error for a body that is not JSON, has no
+`id` member for a request served under `2026-07-28` and a null `id` for any
+other. There the version in `_meta` counts too, as it does for routing.
 
 ### Origin validation
 
@@ -1124,9 +1157,9 @@ Strings. Providing two spellings of one option with different values raises
 | `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
 | `cache_ttl_ms` | `mcp_cache_ttl_ms` | `0` | `ttlMs` of `server/discover` and list results. |
 | `caller_rate_limits` | `mcp_caller_rate_limits` | `{ requests_per_minute: 120, tool_calls_per_minute: 20 }` with an authenticator | Limits per verified caller, and optionally per tenant. `false` turns them off; hosted refuses it. See [Limits per caller](#limits-per-caller). |
-| `rate_limit_counter` | `mcp_rate_limit_counter` | the store of `Rack::Attack.cache` when it has one | Object that responds to `call(key, period_seconds)` and returns the new count. A failure refuses the request with `503`. Needs `authenticator`. |
+| `rate_limit_counter` | `mcp_rate_limit_counter` | the store of `Rack::Attack.cache` when it has one | Object that responds to `call(key, period_seconds)` and returns the new count. A failure refuses the request with `503`. Needs `authenticator`. Otto's `#inspect` output shows it as `[REDACTED]`. |
 | `max_body_bytes` | `mcp_max_body_bytes` | `1048576` | Largest request body read. `false` turns the limit off; hosted refuses it. |
-| `audit` | `mcp_audit` | none | Object that responds to `call(entry)`, given each [audit](#audit-log) entry. |
+| `audit` | `mcp_audit` | none | Object that responds to `call(entry)`, given each [audit](#audit-log) entry. Otto's `#inspect` output shows it as `[REDACTED]`. |
 | `input_request_origins` | `mcp_input_request_origins` | none | Array of `http://` or `https://` origins, a host and an optional port, that an input request URL may point to. `[]` admits none. Needed on a hosted endpoint that sends input requests. |
 
 Limits must be positive integers. Endpoint paths must be strings beginning with
@@ -1310,10 +1343,10 @@ body in that combined configuration.
 ## Errors and limits
 
 Responses that are the same under both revisions are below. The `401`s, the
-Origin `403`, the `413`, the `429` of the limits per IP address, and the
-`429` and `503` of the caller request limits are sent before the body is
-read, and under `2024-11-05` they have an empty body, so only their HTTP
-status applies there (see
+Origin `403`, the `413`, the `429` of the limits per IP address, the `429`
+and `503` of the caller request limits, and the `400` for a content type
+other than JSON are sent before the body is read, and under `2024-11-05`
+they have an empty body, so only their HTTP status applies there (see
 [ids before the body is read](#ids-before-the-body-is-read)).
 
 | Situation | HTTP status and JSON-RPC code |
@@ -1328,7 +1361,7 @@ status applies there (see
 | `params` that is not an object, `null` included | `400`, `-32600` with `enable_validation`, otherwise `-32602` |
 | `arguments` of a `tools/call` that is not an object, `null` and `false` included | `400`, `-32602`; the handler does not run |
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
-| Invalid arguments for a declared tool, or `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
+| `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | Input request URL not sent | `500`, `-32603`; the reason is logged, the URL is not |
 | Request body larger than `max_body_bytes` | `413`, `413` (`Content Too Large`) |
@@ -1347,6 +1380,7 @@ Responses that differ:
 | Protocol version not served | not checked | `400`, `-32022` |
 | `requestState` not issued for this caller and call | not applicable | `400`, `-32602` |
 | `GET` or `DELETE`, on an endpoint that serves the revision | `404` | `405` |
+| Arguments that fail a declared tool's input schema | `400`, `-32602`, the violations in `data` | `200`, a tool result with `isError: true` |
 
 The codes for an unknown tool and an unknown resource are the ones each
 revision gives in its `server/tools.mdx` and `server/resources.mdx` pages.
@@ -1370,9 +1404,9 @@ Statements in this guide about what MCP requires quote revision `2026-07-28`
 of the specification as published in the
 [modelcontextprotocol repository](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28)
 at commit `bd5bc16`. The quotations from revision `2024-11-05`, in
-[Origin validation](#origin-validation) and
-[ids before the body is read](#ids-before-the-body-is-read), come from the
-same commit. The specification names its
+[Origin validation](#origin-validation),
+[ids before the body is read](#ids-before-the-body-is-read) and the checks of
+a declared tool's arguments, come from the same commit. The specification names its
 [TypeScript schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2026-07-28/schema.ts)
 as the source of truth for protocol messages. Everything else in this guide
 describes what Otto does.

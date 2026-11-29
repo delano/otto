@@ -5,8 +5,9 @@ Changed
   body limit ``413``, both ``401`` responses, the ``429`` of the limits per
   IP address, and the ``429`` and ``503`` of the caller request limits) go
   by the request. On an endpoint that serves only ``2026-07-28``, and for a
-  request whose ``MCP-Protocol-Version`` header names ``2026-07-28`` on an
-  endpoint that also serves it, each is a JSON-RPC error with no ``id``.
+  request whose ``MCP-Protocol-Version`` header names any version other than
+  ``2024-11-05`` on an endpoint that serves both revisions, each is a
+  JSON-RPC error with no ``id``.
   Every other request on an endpoint that serves ``2024-11-05`` gets the HTTP
   status and its headers (``WWW-Authenticate``, ``Retry-After``) with an
   empty body, since a ``2024-11-05`` error has an ``id``. They used to go by

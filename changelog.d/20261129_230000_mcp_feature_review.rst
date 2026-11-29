@@ -4,10 +4,11 @@ Added
 - ``implied_scopes:`` maps a scope to the narrower scopes it implies,
   followed through every step. A token with the broader scope is granted the
   narrower ones in the lists, in the check on every call and in the
-  ``Otto::MCP::Auth::Context`` a handler reads. The 2026-07-28 text says
-  "Servers **MUST** account for scope hierarchies, where a broader scope
-  implies narrower ones, when deciding whether a token is sufficient for an
-  operation." (``basic/authorization/index.mdx`` lines 424 and 425).
+  ``Otto::MCP::Auth::Context`` a handler reads, which is built again in the
+  authenticator's class from the members of ``Context``. The 2026-07-28
+  text says "Servers **MUST** account for scope hierarchies, where a broader
+  scope implies narrower ones, when deciding whether a token is sufficient
+  for an operation." (``basic/authorization/index.mdx`` lines 424 and 425).
 
 Changed
 -------
@@ -22,10 +23,10 @@ Changed
   on any endpoint, and ``Otto::MCP::Options.normalize`` leaves both out
   unless they are given.
 
-- Requests to an MCP endpoint are left out of Otto's general throttle of
-  ``100`` requests a minute per IP address, which counted an endpoint whose
-  path does not start with ``/_`` and applied whenever it was lower than the
-  MCP limit.
+- A ``POST`` to an MCP endpoint's path is left out of Otto's general
+  throttle of ``100`` requests a minute per IP address, which counted an
+  endpoint whose path does not start with ``/_`` and applied whenever it was
+  lower than the MCP limit.
 
 - A tool or resource handler that raises ``Otto::ForbiddenError``, such as
   ``Otto::Security::AuthorizationError``, is answered as a route answers the

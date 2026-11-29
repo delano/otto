@@ -47,6 +47,10 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
       app.register_mcp_tool('stored_message', description: 'Refuse with stored bytes.', input_schema: { type: 'object' }) do
         raise Otto::ForbiddenError, (+"Owned by caf\xE9").force_encoding(Encoding::UTF_8)
       end
+      # Ruby has no converter from Windows-1258 to UTF-8.
+      app.register_mcp_tool('unconvertible', description: 'Refuse in Windows-1258.', input_schema: { type: 'object' }) do
+        raise Otto::ForbiddenError, (+"Owned by caf\xE9").force_encoding(Encoding::Windows_1258)
+      end
     end
   end
 
@@ -100,11 +104,14 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
       end
 
       it 'answers a message that is not valid UTF-8 with the bytes replaced' do
-        status, _headers, body = instance_exec(app, 'tools/call', { 'name' => 'stored_message', 'arguments' => {} }, &send_call)
+        names = %w[stored_message unconvertible]
+        names.each do |name|
+          status, _headers, body = instance_exec(app, 'tools/call', { 'name' => name, 'arguments' => {} }, &send_call)
 
-        expect(status).to eq(403)
-        expect(body.dig('error', 'data', 'message')).to eq("Owned by caf\uFFFD")
-        expect(entries.map { |entry| entry[:outcome] }).to eq(['forbidden'])
+          expect(status).to eq(403)
+          expect(body.dig('error', 'data', 'message')).to eq("Owned by caf\uFFFD")
+        end
+        expect(entries.map { |entry| entry[:outcome] }).to eq(%w[forbidden forbidden])
       end
 
       it 'records the outcome forbidden' do

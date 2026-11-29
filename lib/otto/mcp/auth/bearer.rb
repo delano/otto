@@ -177,13 +177,18 @@ class Otto
         end
 
         # The context's scopes, and every scope they imply. A handler reads
-        # the same scopes Otto checks.
+        # the same scopes Otto checks. The context is built again, in the
+        # authenticator's own class, from its members, so a subclass of
+        # Context must take Context's keywords and derive any state of its
+        # own from them.
         def with_implied_scopes(context)
           implied = context.scopes.flat_map { |scope| @implied_scopes.fetch(scope, []) } - context.scopes
           return context if implied.empty?
 
-          # The authenticator's own class, which may be a subclass of Context.
           context.class.new(**context.to_h, scopes: context.scopes + implied.uniq)
+        rescue ArgumentError => e
+          raise TypeError, "MCP implied_scopes builds #{context.class} again from the members of Otto::MCP::Auth::Context, " \
+                           "which raised #{e.class}. A subclass must accept them.", cause: nil
         end
 
         def audience_accepted?(context, env)

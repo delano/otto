@@ -145,6 +145,20 @@ RSpec.describe 'MCP limits per IP address beside the limits per caller' do # rub
 
     # Rack::Attack counts in the 60-second period of Time.now, so the clock
     # stands still here: a new period would start the count again.
+    # Every MCP message is a POST. Another application in the process can
+    # serve the same path to other methods.
+    it 'leave the general limit per address on a request to the endpoint\'s path that is not a POST' do
+      allow(Time).to receive(:now).and_return(Time.at(1_800_000_030))
+      statuses = Array.new(101) do
+        env = Rack::MockRequest.env_for('/mcp', method: 'GET')
+        env['REMOTE_ADDR'] = '203.0.113.7'
+        app.call(env).first
+      end
+
+      expect(statuses.count(429)).to eq(1)
+      expect(statuses.last).to eq(429)
+    end
+
     it 'leave the general limit per address on the application\'s other paths' do
       allow(Time).to receive(:now).and_return(Time.at(1_800_000_030))
       statuses = Array.new(101) { request('/elsewhere') }

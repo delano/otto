@@ -616,8 +616,11 @@ otto.enable_mcp!(
   ends.
 - A token with `files:read` is granted nothing broader.
 - The `Context` in `env['otto.mcp.auth']` has the granted scopes and the scopes
-  they imply, so a handler checks the same scopes Otto checks. It is of the
-  class the authenticator returned, which can be a subclass of `Context`.
+  they imply, so a handler checks the same scopes Otto checks. When a scope
+  implies another, Otto builds the context again, in the class the
+  authenticator returned, from the members of `Context`. A subclass must
+  accept those keywords and derive any state of its own from them. One that
+  cannot be built that way raises `TypeError`, and the request gets `500`.
 - Each key and value is an OAuth scope token. Anything else, or a Hash that is
   empty, raises `ArgumentError` at boot.
 
@@ -1280,10 +1283,13 @@ of requests that the authenticator would otherwise have to verify. Set
 `requests_per_minute` to what the busiest address needs, or set
 `enable_rate_limiting: false` and limit addresses in front of Otto.
 
-Requests to an MCP endpoint are left out of Otto's general throttle of 100
-requests a minute per address, whatever the endpoint's path, so the MCP
-limits are the ones that apply to them. The general throttle still counts
-the application's other paths.
+A `POST` to an MCP endpoint's path is left out of Otto's general throttle of
+100 requests a minute per address, whatever the path, so the MCP limits are
+the ones that apply to it. Every MCP message is a `POST`. The general throttle
+still counts other methods and the application's other paths. Rack::Attack
+throttles are process-wide and know only the path, so the exemption also
+applies to a `POST` to that path served by another application in the same
+process.
 
 The guards run in this order:
 

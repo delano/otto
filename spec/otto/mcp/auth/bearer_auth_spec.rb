@@ -112,6 +112,23 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
       end
     end
 
+    describe 'with implied_scopes' do
+      it 'raises a TypeError naming the class when a subclass of Context cannot be built from its members' do
+        plan_context = Class.new(Otto::MCP::Auth::Context) do
+          def initialize(plan:, **members)
+            @plan = plan
+            super(**members)
+          end
+        end
+        issued = plan_context.new(plan: 'pro', subject: 'cust_1', scopes: 'files', audience: resource_uri)
+        auth   = described_class.new(->(_token, _env) { issued }, resource_uri: resource_uri,
+          implied_scopes: { 'files' => ['files:read'] })
+
+        expect { auth.authenticate(env_with('Bearer good-token')) }
+          .to raise_error(TypeError, /implied_scopes builds .* again from the members of Otto::MCP::Auth::Context/)
+      end
+    end
+
     it 'rejects a context whose audience does not name this endpoint' do
       elsewhere = Otto::MCP::Auth::Context.new(subject: 'cust_1', client_id: 'client_a', audience: 'https://api.example.com')
       logged    = []

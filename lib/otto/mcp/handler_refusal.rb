@@ -57,14 +57,24 @@ class Otto
       def self.json_text(value)
         case value
         when String
-          text = value.encoding == Encoding::BINARY ? value.dup.force_encoding(Encoding::UTF_8) : value
-          text = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+          text = utf8(value)
           text.valid_encoding? ? text : text.scrub
         when Hash then value.to_h { |key, member| [json_text(key), json_text(member)] }
         when Array then value.map { |member| json_text(member) }
         else value
         end
       end
+
+      # Ruby has no converter to UTF-8 for some encodings, such as
+      # Windows-1258, so their bytes are read as UTF-8 and scrubbed.
+      def self.utf8(value)
+        return value.dup.force_encoding(Encoding::UTF_8) if value.encoding == Encoding::BINARY
+
+        value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+      rescue EncodingError
+        value.dup.force_encoding(Encoding::UTF_8)
+      end
+      private_class_method :utf8
     end
   end
 end

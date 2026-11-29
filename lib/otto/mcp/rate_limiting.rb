@@ -104,8 +104,12 @@ class Otto
         register_endpoint(config[:mcp_http_endpoint], protocol_versions: config[:mcp_protocol_versions])
         # The MCP throttles count these requests per IP address, at the
         # endpoint's own limits. The general limit of 100 would otherwise
-        # apply to an endpoint whose path does not start with /_.
-        Otto::Security::RateLimiting::GeneralExemptions.register(:mcp) { |request| mcp_request?(request) }
+        # apply to an endpoint whose path does not start with /_. Only a POST
+        # is left out: every MCP message is one, and another application in
+        # the process can serve the same path to other methods.
+        Otto::Security::RateLimiting::GeneralExemptions.register(:mcp) do |request|
+          request.post? && mcp_request?(request)
+        end
         configure_mcp_rules(config)
       end
 

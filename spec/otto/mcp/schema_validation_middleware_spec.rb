@@ -42,8 +42,9 @@ RSpec.describe Otto::MCP::SchemaValidationMiddleware do
   end
 
   # The error returns only a String or an Integer id, as the 2026-07-28
-  # dispatcher does. Any other id is unknown, and an unknown id is null on an
-  # endpoint that serves 2024-11-05 and left out on one that does not.
+  # dispatcher does. Any other id is unknown, and an unknown id is left out
+  # for a request served under 2026-07-28 and null for any other. An
+  # endpoint that serves both is covered in request_revision_spec.rb.
   describe 'the id of the error, end to end' do
     def validation_error(versions, id)
       otto = create_minimal_otto

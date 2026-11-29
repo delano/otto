@@ -160,16 +160,16 @@ class Otto
 
       # Charge the request limits of a verified caller, before the body is
       # parsed. A 429 then has no id (see Otto::MCP::ErrorResponse.before_id).
-      # The block, when given, finds the id for a 503, which is rare enough
-      # to be worth a parse.
+      # The block, when given, finds the body for a 503, which is rare
+      # enough to be worth a parse, so that the 503 can return its id.
       #
       # @param env [Hash] Rack env
       # @param auth [Otto::MCP::Auth::Context] the verified caller
-      # @yieldreturn [Object] the request's id
+      # @yieldreturn [Object] the parsed request body, or nil
       # @return [Array, nil] the Rack response refusing the request, or nil
       #   to serve it
-      def charge_request(env, auth, &failure_id)
-        charge(env, auth, REQUEST_RULES, failure_id: failure_id)
+      def charge_request(env, auth, &failure_body)
+        charge(env, auth, REQUEST_RULES, failure_body: failure_body)
       end
 
       # Charge the tool call limits of a verified caller once the body names
@@ -183,25 +183,25 @@ class Otto
       def charge_tool_call(env, auth, data)
         return nil unless auth && data.is_a?(Hash) && data['method'] == 'tools/call'
 
-        charge(env, auth, TOOL_CALL_RULES, id: data['id'], read: true)
+        charge(env, auth, TOOL_CALL_RULES, body: data, read: true)
       end
 
       private
 
       # Limits are counted in the order given, and counting stops at the
       # first one exceeded. A caller with no tenant is not counted under a
-      # tenant. +read+ says whether the body has been read, so that +id+ is
-      # the request's.
-      def charge(env, auth, rules, id: nil, read: false, failure_id: nil)
+      # tenant. +read+ says whether the body has been read, so that +body+
+      # is the request's.
+      def charge(env, auth, rules, body: nil, read: false, failure_body: nil)
         rules.each do |rule|
           next unless @limits.key?(rule) && (key = key_for(rule, auth))
 
           begin
             count = count(key)
           rescue StandardError => e
-            return unavailable(env, e, failure_id ? failure_id.call : id, read)
+            return unavailable(env, e, failure_body ? failure_body.call : body, read)
           end
-          return over_limit(env, auth, rule, id, read) if count > @limits[rule]
+          return over_limit(env, auth, rule, body, read) if count > @limits[rule]
         end
         nil
       end
@@ -230,32 +230,32 @@ class Otto
 
       # Periods start at multiples of PERIOD seconds since the epoch, as
       # Rack::Attack counts them.
-      def over_limit(env, auth, rule, id, read)
+      def over_limit(env, auth, rule, body, read)
         Otto.structured_log(:warn, 'MCP call refused: caller rate limit',
           Otto::LoggingHelpers.request_context(env).merge(rule: rule, client_id: auth.client_id))
 
         retry_after = PERIOD - (Time.now.to_i % PERIOD)
-        respond(env, 429, retry_after, id, read, code: TOO_MANY_REQUESTS, message: 'Rate limit exceeded',
+        respond(env, 429, retry_after, body, read, code: TOO_MANY_REQUESTS, message: 'Rate limit exceeded',
           data: { retry_after: retry_after, limit: @limits[rule], period: PERIOD })
       end
 
       # The exception's message is not logged: a store's error can name its
       # address or credentials.
-      def unavailable(env, error, id, read)
+      def unavailable(env, error, body, read)
         Otto.structured_log(:warn, 'MCP rate limit counter failed',
           Otto::LoggingHelpers.request_context(env).merge(error_class: error.class.name))
 
-        respond(env, 503, UNAVAILABLE_RETRY_AFTER, id, read, code: SERVICE_UNAVAILABLE, message: 'Service Unavailable')
+        respond(env, 503, UNAVAILABLE_RETRY_AFTER, body, read, code: SERVICE_UNAVAILABLE, message: 'Service Unavailable')
       end
 
       # A refusal returns the request's id when it is a String or an Integer.
       # Without one, a refusal before the body is read follows
       # Otto::MCP::ErrorResponse.before_id, and one after it
       # Otto::MCP::ErrorResponse.after_read.
-      def respond(env, status, retry_after, id, read, **error)
+      def respond(env, status, retry_after, body, read, **error)
         headers = { 'retry-after' => retry_after.to_s }
-        if read || ErrorResponse.id?(id)
-          ErrorResponse.after_read(id, @protocol_versions, status, error, headers)
+        if read || ErrorResponse.id?((body['id'] if body.is_a?(Hash)))
+          ErrorResponse.after_read(env, body, @protocol_versions, status, error, headers)
         else
           ErrorResponse.before_id(env, @protocol_versions, status, error, headers)
         end
@@ -284,18 +284,17 @@ class Otto
         limiter  = settings.caller_limiter
         vouched  = settings.auth && env[Auth::TokenMiddleware::VOUCHER_ENV_KEY].equal?(settings.auth)
         auth     = env[Auth::TokenMiddleware::AUTH_ENV_KEY] if vouched
-        refusal  = limiter.charge_request(env, auth) { buffered_id(env) } if limiter && auth.is_a?(Auth::Context)
+        refusal  = limiter.charge_request(env, auth) { buffered_body(env) } if limiter && auth.is_a?(Auth::Context)
         refusal || @app.call(env)
       end
 
       private
 
-      # The id of a body that Otto::MCP::BodyLimit has already read. Without
+      # The parsed body that Otto::MCP::BodyLimit has already read. Without
       # the body limit the body is not read here.
-      def buffered_id(env)
+      def buffered_body(env)
         body = env[JSONBody::BUFFER_KEY]
-        data = JSONBody.parse(body) if body
-        data['id'] if data.is_a?(Hash)
+        JSONBody.parse(body) if body
       rescue JSON::ParserError
         nil
       end

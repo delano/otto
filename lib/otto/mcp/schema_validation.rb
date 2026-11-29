@@ -80,7 +80,8 @@ class Otto
     class SchemaValidationMiddleware
       # @param app [#call]
       # @param protocol_versions [Array<String>] the revisions the endpoint
-      #   serves, which decide the id of an error whose request id is unknown
+      #   serves, which with the request decide the id of an error whose
+      #   request id is unknown
       def initialize(app, _security_config = nil, protocol_versions: MODERN_PROTOCOL_VERSIONS)
         @app               = app
         @validator         = Validator.new
@@ -102,11 +103,11 @@ class Otto
             # Reset body for downstream middleware
             request.body.rewind if request.body.respond_to?(:rewind)
           rescue JSON::ParserError => e
-            return validation_error_response(nil, "Invalid JSON: #{e.message}")
+            return validation_error_response(env, nil, "Invalid JSON: #{e.message}")
           rescue ValidationError => e
             # A body that is valid JSON but not an object (a batch, a string)
             # has no id to echo.
-            return validation_error_response((data['id'] if data.is_a?(Hash)), e.message)
+            return validation_error_response(env, data, e.message)
           end
         end
 
@@ -123,10 +124,11 @@ class Otto
       end
 
       # Only a String or an Integer id is returned. Any other id, a Boolean
-      # for one, is unknown, as is the id of a body that could not be read
-      # (see Otto::MCP::ErrorResponse.after_read).
-      def validation_error_response(id, message)
-        ErrorResponse.after_read(id, @protocol_versions, 400, { code: -32_600, message: 'Invalid Request', data: message })
+      # for one, is unknown, as is the id of a body that could not be read.
+      # An unknown id is left out for a request served under 2026-07-28 and
+      # null for any other (see Otto::MCP::ErrorResponse.after_read).
+      def validation_error_response(env, body, message)
+        ErrorResponse.after_read(env, body, @protocol_versions, 400, { code: -32_600, message: 'Invalid Request', data: message })
       end
     end
   end

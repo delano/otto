@@ -78,13 +78,15 @@ RSpec.describe Otto::MCP::OriginGuard do
       end
     end
 
+    # A header that names no 2024-11-05 revision is a request the
+    # dispatcher would serve under 2026-07-28, whatever version it names.
     it 'goes by the request header on an endpoint that serves both' do
       both = %w[2026-07-28 2024-11-05]
 
       expect(JSON.parse(refuse(both, '2026-07-28')[2].first)).not_to have_key('id')
+      expect(JSON.parse(refuse(both, '2025-11-25')[2].first)).not_to have_key('id')
       expect(refuse(both, '2024-11-05')[2].to_a.join).to eq('')
       expect(refuse(both)[2].to_a.join).to eq('')
-      expect(refuse(both, '2025-11-25')[2].to_a.join).to eq('')
     end
   end
 

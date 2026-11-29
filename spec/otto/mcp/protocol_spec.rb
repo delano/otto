@@ -34,18 +34,22 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
   end
 
   describe 'transport validation' do
-    it 'rejects non-POST requests with -32600/400' do
-      status, _headers, body = call(rpc('initialize'), method: 'GET')
+    # The body is not read, so the id is unknown, and a 2024-11-05 error
+    # has an id: the refusal is the status with an empty body.
+    it 'rejects non-POST requests with 400 and an empty body' do
+      status, headers, body = protocol.handle_request(json_env(rpc('initialize'), method: 'GET'))
 
       expect(status).to eq(400)
-      expect(body.dig('error', 'code')).to eq(-32_600)
+      expect(headers).not_to have_key('content-type')
+      expect(body.to_a.join).to eq('')
     end
 
-    it 'rejects non-JSON content types with -32600/400' do
-      status, _headers, body = call(rpc('initialize'), content_type: 'text/plain')
+    it 'rejects non-JSON content types with 400 and an empty body' do
+      status, headers, body = protocol.handle_request(json_env(rpc('initialize'), content_type: 'text/plain'))
 
       expect(status).to eq(400)
-      expect(body.dig('error', 'code')).to eq(-32_600)
+      expect(headers).not_to have_key('content-type')
+      expect(body.to_a.join).to eq('')
     end
 
     it 'rejects malformed JSON with -32700/400' do

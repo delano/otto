@@ -3,6 +3,7 @@
 # frozen_string_literal: true
 
 class Otto
+  # Model Context Protocol support.
   module MCP
     # What the protocol handler needs to know about how its endpoint was
     # enabled. Built once by {Otto::MCP::Server#enable!} and never changed.
@@ -58,5 +59,43 @@ class Otto
 
     # Every revision an endpoint can be configured to serve, newest first.
     SUPPORTED_PROTOCOL_VERSIONS = (MODERN_PROTOCOL_VERSIONS + LEGACY_PROTOCOL_VERSIONS).freeze
+
+    # The Rack env key of the MCP-Protocol-Version header.
+    VERSION_HEADER = 'HTTP_MCP_PROTOCOL_VERSION'
+
+    # The +_meta+ member in which a 2026-07-28 request states its version.
+    META_VERSION = 'io.modelcontextprotocol/protocolVersion'
+
+    # Whether a request is served under 2026-07-28. The protocol handler
+    # dispatches by this rule, and every error Otto sends outside it decides
+    # the request's id by the same rule.
+    #
+    # On an endpoint that serves only 2026-07-28 every request is, and on
+    # one that serves only 2024-11-05 none is. On one that serves both, a
+    # request is when its body's +params._meta+ names a protocol version,
+    # which only a 2026-07-28 request has, or else when it sends an
+    # MCP-Protocol-Version header that names no 2024-11-05 revision the
+    # endpoint serves. A request that declares nothing is a 2024-11-05
+    # request. Before the body is read only the header is known.
+    #
+    # @param env [Hash] Rack env
+    # @param protocol_versions [Array<String>] the revisions the endpoint
+    #   serves
+    # @param body [Object] the parsed request body; nil when it has not been
+    #   read or is not JSON
+    # @return [Boolean]
+    def self.modern_request?(env, protocol_versions, body = nil)
+      return false unless protocol_versions.intersect?(MODERN_PROTOCOL_VERSIONS)
+
+      legacy = protocol_versions & LEGACY_PROTOCOL_VERSIONS
+      return true if legacy.empty?
+
+      params = body['params'] if body.is_a?(Hash)
+      meta   = params['_meta'] if params.is_a?(Hash)
+      return true if meta.is_a?(Hash) && meta.key?(META_VERSION)
+
+      header = env[VERSION_HEADER]
+      !header.nil? && !legacy.include?(header)
+    end
   end
 end

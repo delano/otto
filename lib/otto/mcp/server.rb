@@ -11,6 +11,7 @@ require_relative 'auth/bearer'
 require_relative 'auth/token'
 require_relative 'body_limit'
 require_relative 'caller_limiter'
+require_relative 'error_response'
 require_relative 'origin_guard'
 require_relative 'request_state'
 require_relative 'schema_validation'
@@ -395,16 +396,21 @@ class Otto
         res.finish
       end
 
-      # GET and DELETE on an endpoint that serves 2026-07-28.
-      def self.method_not_allowed(_req, res)
-        _mcp_server, refusal = server_for_request
+      # GET and DELETE on an endpoint that serves 2026-07-28. The request
+      # has no body, so its id is unknown: the 405 follows
+      # Otto::MCP::ErrorResponse.before_id, and keeps its Allow header with
+      # or without a body.
+      def self.method_not_allowed(req, res)
+        mcp_server, refusal = server_for_request
         return refusal if refusal
 
-        error               = { code: -32_600, message: 'Invalid Request', data: 'Send JSON-RPC requests with POST' }
-        res.status          = 405
-        res['allow']        = 'POST'
-        res['content-type'] = 'application/json'
-        res.body            = [JSON.generate({ jsonrpc: '2.0', error: error })]
+        error = { code: -32_600, message: 'Invalid Request', data: 'Send JSON-RPC requests with POST' }
+        status, headers, body = ErrorResponse.before_id(req.env, mcp_server.protocol.settings.protocol_versions, 405,
+          error, { 'allow' => 'POST' })
+
+        res.status = status
+        headers.each { |key, value| res[key] = value }
+        res.body = body
         res.finish
       end
 

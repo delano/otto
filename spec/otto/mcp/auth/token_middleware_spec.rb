@@ -174,12 +174,14 @@ RSpec.describe Otto::MCP::Auth::TokenMiddleware do
       expect(bearer_refusal[1]).to eq('www-authenticate' => 'Bearer error="invalid_token"')
     end
 
+    # A header that names no 2024-11-05 revision is a request the
+    # dispatcher would serve under 2026-07-28, whatever version it names.
     it 'goes by the request header on an endpoint that serves both' do
       [static, bearer].each do |auth|
         expect(JSON.parse(refuse(auth, both, '2026-07-28')[2])).not_to have_key('id')
+        expect(JSON.parse(refuse(auth, both, '2025-11-25')[2])).not_to have_key('id')
         expect(refuse(auth, both, nil)[2]).to eq('')
         expect(refuse(auth, both, '2024-11-05')[2]).to eq('')
-        expect(refuse(auth, both, '2025-11-25')[2]).to eq('')
       end
       expect(refuse(bearer, both, nil)[1]).to include('www-authenticate' => 'Bearer error="invalid_token"')
     end

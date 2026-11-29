@@ -59,7 +59,12 @@ run otto
 ```
 
 The endpoint is `POST /_mcp` unless `mcp_endpoint:` (or `http_endpoint:`) sets
-another slash-prefixed path. `mcp_enabled?` returns `true` after MCP has been
+another slash-prefixed path. The path must be literal: `/`, or `/`-separated
+segments of letters, digits, `-`, `.`, `_` and `~`, with an optional trailing
+`/`. Any other path raises `ArgumentError`. Otto routes a path with a `:name`
+segment, a `*`, or a character such as `?`, `[` or `|` as a pattern, and the
+MCP guards compare the path exactly, so they would not apply to the requests
+such a pattern matched. `mcp_enabled?` returns `true` after MCP has been
 enabled.
 
 For multi-step boot configuration, construct Otto without a routes file, call
@@ -240,7 +245,7 @@ option with different values raises `ArgumentError`.
 
 | Option | Alias | Default | Effect |
 | --- | --- | --- | --- |
-| `http_endpoint` | `mcp_endpoint` | `'/_mcp'` | Slash-prefixed endpoint path. |
+| `http_endpoint` | `mcp_endpoint` | `'/_mcp'` | Literal endpoint path: `/`-separated segments of letters, digits, `-`, `.`, `_` and `~`. |
 | `auth_tokens` | `mcp_auth_tokens` | `[]` | String or array of bearer tokens. |
 | `enable_validation` | `mcp_validation` | `true` | Validates the JSON-RPC request envelope. |
 | `enable_rate_limiting` | `mcp_rate_limiting` | `true` | Enables MCP rate-limit configuration. |

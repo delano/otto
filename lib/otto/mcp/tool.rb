@@ -269,11 +269,18 @@ class Otto
         end
         private_class_method :close_root
 
-        # @return [Hash] a deep-frozen, String-keyed copy
+        # @return [Hash] a deep-frozen, String-keyed copy. A +$schema+
+        #   dialect json_schemer does not know is never fetched, whatever
+        #   json_schemer is configured to do (see
+        #   {Otto::MCP::Validator.schemer_options}): it fails the check.
         def self.normalize(schema, label)
           copy = plain(schema, label)
           reject_unsupported!(copy, label)
-          raise ArgumentError, "#{label} is not a valid JSON Schema" unless usable(label) { JSONSchemer.valid_schema?(copy) }
+          # json_schemer builds each meta-schema once, from its global
+          # configuration, which can tell it to insert defaults into what it
+          # checks. It checks a copy, so the schema Otto keeps is as given.
+          valid = usable(label) { JSONSchemer.valid_schema?(plain(copy, label), **Validator.schemer_options) }
+          raise ArgumentError, "#{label} is not a valid JSON Schema" unless valid
 
           JSON.parse(JSON.generate(copy), freeze: true)
         end
@@ -284,19 +291,16 @@ class Otto
         #   is read as an ECMA-262 regular expression, so +^+ and +$+ match at
         #   the start and end of the string only, and not beside a newline in
         #   it, as they would in a Ruby one. A reference that is not inside
-        #   the schema is never fetched, whatever json_schemer is configured
-        #   to do.
+        #   the schema is never fetched, and no other global json_schemer
+        #   setting applies (see {Otto::MCP::Validator.schemer_options}).
         def self.compile(schema, label)
           usable(label) do
-            JSONSchemer.schema(schema, regexp_resolver: 'ecma', ref_resolver: UNFETCHED).tap do |compiled|
+            JSONSchemer.schema(schema, **Validator.schemer_options).tap do |compiled|
               resolve_references(compiled)
               compiled.validate({}).first
             end
           end
         end
-
-        UNFETCHED = proc { |uri| raise JSONSchemer::UnknownRef, uri.to_s }
-        private_constant :UNFETCHED
 
         # Resolves each +$ref+ as validation will: against the schema
         # resource it is in, which an +$id+ below the root begins. The walk

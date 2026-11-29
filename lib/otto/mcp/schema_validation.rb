@@ -17,6 +17,10 @@ class Otto
     class Validator
       JSON_SCHEMER_REQUIREMENT = '~> 2.0'
 
+      # Resolves nothing: a reference that is not inside the schema fails.
+      UNRESOLVED = proc { |uri| raise JSONSchemer::UnknownRef, uri.to_s }
+      private_constant :UNRESOLVED
+
       def self.ensure_available!
         Otto::OptionalDependency.require!(
           'json_schemer',
@@ -25,6 +29,29 @@ class Otto
           feature: 'MCP JSON Schema validation',
           alternative: 'Or pass `enable_validation: false` when enabling MCP.'
         )
+      end
+
+      # The json_schemer options of every schema Otto compiles or checks. A
+      # reference or a +$schema+ dialect that is not inside the schema or
+      # known to json_schemer is never fetched, and a +pattern+ is an
+      # ECMA-262 regular expression.
+      #
+      # From json_schemer 2.2, an option that is not passed is read from
+      # its global configuration (JSONSchemer.configure), so a resolver, a
+      # default dialect or an output format set there would apply to Otto's
+      # schemas too. Otto passes a configuration of its own instead, and no
+      # global setting applies. Before 2.2 there is no global configuration,
+      # and the options are passed as they are.
+      #
+      # @return [Hash] frozen
+      # @raise [Otto::OptionalDependencyError] if json_schemer is not installed
+      def self.schemer_options
+        @schemer_options ||= begin
+          ensure_available!
+          options = { ref_resolver: UNRESOLVED, regexp_resolver: 'ecma' }
+          options = { configuration: JSONSchemer::Configuration.new(**options).freeze } if defined?(JSONSchemer::Configuration)
+          options.freeze
+        end
       end
 
       def initialize
@@ -47,7 +74,7 @@ class Otto
       def validate_tool_arguments(tool_name, arguments, schema)
         return true unless schema
 
-        schemer           = JSONSchemer.schema(schema)
+        schemer           = JSONSchemer.schema(schema, **self.class.schemer_options)
         validation_errors = schemer.validate(arguments).to_a
 
         unless validation_errors.empty?
@@ -61,18 +88,21 @@ class Otto
       private
 
       def mcp_request_schema
-        @schemas[:mcp_request] ||= JSONSchemer.schema({
-                                                        type: 'object',
-          required: %w[jsonrpc method id],
-          properties: {
-            jsonrpc: { const: '2.0' },
-            method: { type: 'string' },
-            id: {},
-            params: { type: 'object' },
-          },
-          additionalProperties: false,
-                                                      })
+        @schemas[:mcp_request] ||= JSONSchemer.schema(MCP_REQUEST_SCHEMA, **self.class.schemer_options)
       end
+
+      MCP_REQUEST_SCHEMA = {
+        type: 'object',
+        required: %w[jsonrpc method id],
+        properties: {
+          jsonrpc: { const: '2.0' },
+          method: { type: 'string' },
+          id: {},
+          params: { type: 'object' },
+        },
+        additionalProperties: false,
+      }.freeze
+      private_constant :MCP_REQUEST_SCHEMA
     end
 
     # Middleware for validating MCP protocol requests using JSON schema

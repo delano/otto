@@ -55,10 +55,14 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers, request_state_secret')
     end
 
-    it 'refuses http for the resource URI or an authorization server' do
-      expect { build_hosted(resource_uri: 'http://mcp.example.com/mcp') }.to raise_error(ArgumentError, /got resource_uri\z/)
-      expect { build_hosted(authorization_servers: ['http://auth.example.com']) }
+    # Every endpoint refuses http for a host that is not a loopback host.
+    it 'refuses http for the resource URI or an authorization server, also for a loopback host' do
+      revision = { protocol_versions: '2026-07-28' }
+      expect { build_hosted(**revision, resource_uri: 'http://localhost:9292/mcp') }.to raise_error(ArgumentError, /got resource_uri\z/)
+      expect { build_hosted(**revision, authorization_servers: ['http://127.0.0.1:9393']) }
         .to raise_error(ArgumentError, /got authorization_servers\[0\]\z/)
+      expect { build_hosted(**revision, resource_uri: 'http://mcp.example.com/mcp') }
+        .to raise_error(ArgumentError, /resource_uri must be an absolute https URI/)
     end
 
     # Two Otto instances with the same options stand for two processes.

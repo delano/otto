@@ -2,8 +2,10 @@
 #
 # frozen_string_literal: true
 
-require_relative '../security/constant_resolver'
+require 'json'
+
 require_relative 'errors'
+require_relative 'tool'
 
 class Otto
   module MCP
@@ -36,6 +38,12 @@ class Otto
         @tools     = {}
       end
 
+      # @param uri [String]
+      # @return [Boolean] true when a resource is registered under that URI
+      def resource?(uri)
+        @resources.key?(uri)
+      end
+
       def register_resource(uri, name, description, mime_type, handler)
         @resources[uri] = {
           uri: uri,
@@ -46,15 +54,37 @@ class Otto
         }
       end
 
+      # Register an undeclared tool: Otto advertises +input_schema+ but does
+      # not check arguments against it, and returns the handler's value as
+      # text. Use {#add_tool} for a tool whose schemas Otto enforces.
+      #
+      # @raise [ArgumentError] if the name belongs to a declared tool, whose
+      #   schemas it would drop
       def register_tool(name, description, input_schema, handler)
-        @tools[name] = {
-          name: name,
-          description: description,
-          inputSchema: input_schema,
-          handler: handler,
-        }
+        raise ArgumentError, "MCP tool #{name} is declared and cannot be replaced" if @tools[name]&.declared?
+
+        @tools[name] = Tool.undeclared(name, description, input_schema, handler)
       end
 
+      # @param tool [Otto::MCP::Tool] a declared tool
+      # @raise [ArgumentError] if a tool with that name is already registered
+      def add_tool(tool)
+        raise ArgumentError, "MCP tool #{tool.name} is already registered" if @tools.key?(tool.name)
+
+        @tools[tool.name] = tool
+      end
+
+      # No tool or resource can be added, replaced or removed afterwards.
+      #
+      # @return [self]
+      def deep_freeze!
+        @resources.each_value(&:freeze)
+        @resources.freeze
+        @tools.freeze
+        freeze
+      end
+
+      # @return [Array<Hash>] the resources, in registration order
       def list_resources
         @resources.values.map do |resource|
           {
@@ -66,14 +96,9 @@ class Otto
         end
       end
 
+      # @return [Array<Hash>] the tools, in registration order
       def list_tools
-        @tools.values.map do |tool|
-          {
-            name: tool[:name],
-            description: tool[:description],
-            inputSchema: tool[:inputSchema],
-          }
-        end
+        @tools.values.map(&:listing)
       end
 
       # @param uri [String] resource URI
@@ -89,6 +114,7 @@ class Otto
         # which owns the logging (Protocol#handle_resources_read).
         handler = resource[:handler]
         content = handler.call(*self.class.resource_handler_args(handler, env, "Resource handler for #{uri}"))
+
         {
           contents: [{
             uri: uri,
@@ -98,30 +124,53 @@ class Otto
         }
       end
 
+      # Call a tool.
+      #
+      # Every way of invoking a tool handler goes through here, so the schema
+      # checks of a declared tool cannot be skipped.
+      #
+      # @param name [String]
+      # @param arguments [Hash]
+      # @param env [Hash, nil] Rack env of the MCP request
+      # @return [Hash] the tool result
+      # @raise [Otto::MCP::ToolNotFoundError] if no such tool is registered
+      # @raise [Otto::MCP::OutputValidationError] if a declared tool's return
+      #   value does not conform to its output schema
       def call_tool(name, arguments, env)
         tool = @tools[name]
         raise ToolNotFoundError, "Tool not found: #{name}" unless tool
 
-        handler = tool[:handler]
-        if handler.respond_to?(:call)
-          result = handler.call(arguments, env)
-        elsif handler.is_a?(String) && handler.include?('.')
-          klass_method = handler.split('.')
-          klass_name   = klass_method[0..-2].join('::')
-          method_name  = klass_method.last
+        return text_result(tool.invoke(arguments, env)) unless tool.declared?
 
-          klass  = Otto::Security::ConstantResolver.safe_const_get(klass_name)
-          result = klass.public_send(method_name, arguments, env)
-        else
-          raise "Invalid tool handler: #{handler}"
-        end
+        violations = tool.input_violations(arguments)
+        return error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}") unless violations.empty?
 
-        {
-          content: [{
-            type: 'text',
-            text: result.to_s,
-          }],
-        }
+        declared_result(tool, tool.invoke(arguments, env))
+      rescue ToolError => e
+        error_result(e.message)
+      end
+
+      private
+
+      def text_result(value)
+        { content: [{ type: 'text', text: value.to_s }] }
+      end
+
+      def error_result(message)
+        { content: [{ type: 'text', text: message }], isError: true }
+      end
+
+      # With an output schema the value is the structured result: it is
+      # reduced to JSON types, checked, and sent both as structuredContent and
+      # as its JSON text. A value that fails the check is never sent.
+      def declared_result(tool, value)
+        return text_result(value) if tool.output_schema.nil?
+
+        structured = JSON.parse(JSON.generate(value))
+        violations = tool.output_violations(structured)
+        raise OutputValidationError, violations unless violations.empty?
+
+        { content: [{ type: 'text', text: JSON.generate(structured) }], structuredContent: structured }
       end
     end
   end

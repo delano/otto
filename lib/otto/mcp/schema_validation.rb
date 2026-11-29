@@ -6,6 +6,7 @@ require 'json'
 
 require_relative '../optional_dependency'
 require_relative 'endpoint'
+require_relative 'json_body'
 
 class Otto
   module MCP
@@ -90,7 +91,7 @@ class Otto
         if request.post? && request.content_type&.include?('application/json')
           begin
             body = request.body.read
-            data = JSON.parse(body)
+            data = JSONBody.parse(body)
             @validator.validate_request(data)
 
             # Reset body for downstream middleware

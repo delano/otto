@@ -1,0 +1,158 @@
+# lib/otto/mcp/registration.rb
+#
+# frozen_string_literal: true
+
+require_relative 'registry'
+require_relative 'tool'
+require_relative '../security/constant_resolver'
+
+class Otto
+  module MCP
+    # How tools and resources reach an MCP server's registry: from +MCP+ and
+    # +TOOL+ route lines, and from {#define_tool} and {#define_resource}.
+    # Included in {Otto::MCP::Server}.
+    module Registration
+      def register_mcp_route(route_info)
+        case route_info[:type]
+        when :mcp_resource
+          register_resource(route_info)
+        when :mcp_tool
+          register_tool(route_info)
+        end
+      end
+
+      # Register a declared tool: one whose arguments and return value Otto
+      # checks on every call. See {Otto::MCP::Tool#initialize} for the
+      # definition keywords.
+      #
+      # @param name [String]
+      # @param handler [#call, String, nil] takes +(arguments, env)+; the
+      #   block when nil
+      # @return [Otto::MCP::Tool]
+      # @raise [ArgumentError] if the endpoint is not enabled, the definition
+      #   is incomplete or invalid, or the name is taken
+      def define_tool(name, handler = nil, **definition, &block)
+        require_enabled!("tool #{name}")
+
+        tool = Tool.new(name: name, handler: handler || block, **definition)
+        @protocol.registry.add_tool(tool)
+      end
+
+      # Register a resource from Ruby instead of from an +MCP+ route line.
+      #
+      # @param uri [String]
+      # @param handler [#call, nil] takes no argument or the Rack env; the
+      #   block when nil
+      # @param description [String]
+      # @param name [String, nil] the last segment of the URI when nil
+      # @param mime_type [String]
+      # @return [void]
+      # @raise [ArgumentError] as for {#define_tool}
+      def define_resource(uri, handler = nil, description:, name: nil, mime_type: 'text/plain', &block)
+        require_enabled!("resource #{uri}")
+
+        handler ||= block
+        raise ArgumentError, "MCP resource #{uri} handler must respond to #call" unless handler.respond_to?(:call)
+        raise ArgumentError, "MCP resource #{uri} is already registered" if @protocol.registry.resource?(uri)
+
+        @protocol.registry.register_resource(uri, name || extract_name_from_uri(uri), description, mime_type, handler)
+        nil
+      end
+
+      # Called when Otto freezes its configuration at the first request. From
+      # then on the tools and resources, and the schemas that guard them,
+      # cannot change.
+      #
+      # @return [void]
+      # @api private
+      def freeze_registry!
+        @protocol.registry.deep_freeze!
+      end
+
+      private
+
+      def require_enabled!(label)
+        return if enabled?
+
+        raise ArgumentError, "MCP #{label} cannot be registered before the endpoint is enabled. Call enable_mcp! first."
+      end
+
+      def register_resource(route_info)
+        uri         = route_info[:resource_uri]
+        handler_def = route_info[:handler]
+
+        # Parse handler definition
+        klass_method = handler_def.split(/\s+/).first.split('.')
+        klass_name   = klass_method[0..-2].join('::')
+        method_name  = klass_method.last
+
+        # Create resource handler. It receives the Rack env of the MCP request
+        # from Registry#read_resource and passes it on when the class method
+        # takes one argument, so a resource can check permissions per request.
+        # A failure propagates to the protocol handler, which logs it.
+        handler = lambda do |env|
+          klass = Otto::Security::ConstantResolver.safe_const_get(klass_name)
+          args  = Otto::MCP::Registry.resource_handler_args(
+            klass.method(method_name), env, "Handler #{klass_name}.#{method_name} for resource #{uri}"
+          )
+          klass.public_send(method_name, *args)
+        end
+
+        # Register with protocol registry
+        registering_route_line do
+          @protocol.registry.register_resource(
+            uri,
+            extract_name_from_uri(uri),
+            "Resource: #{uri}",
+            'text/plain',
+            handler
+          )
+        end
+
+        Otto.logger.debug "[MCP] Registered resource: #{uri} -> #{handler_def}" if Otto.debug
+      end
+
+      def register_tool(route_info)
+        name        = route_info[:tool_name]
+        handler_def = route_info[:handler]
+
+        # Parse handler definition
+        klass_method = handler_def.split(/\s+/).first.split('.')
+        klass_name   = klass_method[0..-2].join('::')
+        method_name  = klass_method.last
+
+        # Create input schema - basic for now
+        input_schema = {
+                type: 'object',
+          properties: {},
+            required: [],
+        }
+
+        # Register with protocol registry
+        registering_route_line do
+          @protocol.registry.register_tool(
+            name,
+            "Tool: #{name}",
+            input_schema,
+            "#{klass_name}.#{method_name}"
+          )
+        end
+
+        Otto.logger.debug "[MCP] Registered tool: #{name} -> #{handler_def}" if Otto.debug
+      end
+
+      # The registry refuses a route line that would replace a declared tool.
+      # That has to stop the boot: the router logs and drops any error from
+      # an MCP or TOOL line except this one.
+      def registering_route_line
+        yield
+      rescue ArgumentError => e
+        raise Otto::RouteDefinitionError, e.message
+      end
+
+      def extract_name_from_uri(uri)
+        uri.split('/').last || uri
+      end
+    end
+  end
+end

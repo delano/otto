@@ -8,6 +8,7 @@ require_relative 'route_parser'
 require_relative 'auth/token'
 require_relative 'schema_validation'
 require_relative 'rate_limiting'
+require_relative 'registration'
 require_relative 'options'
 require_relative '../security/constant_resolver'
 require_relative '../core/redacted_inspect'
@@ -17,6 +18,7 @@ class Otto
     # MCP server implementation providing Model Context Protocol endpoints
     class Server
       include Otto::Core::RedactedInspect
+      include Otto::MCP::Registration
 
       attr_reader :protocol, :otto_instance
 
@@ -95,15 +97,6 @@ class Otto
 
       def enabled?
         @enabled
-      end
-
-      def register_mcp_route(route_info)
-        case route_info[:type]
-        when :mcp_resource
-          register_resource(route_info)
-        when :mcp_tool
-          register_tool(route_info)
-        end
       end
 
       private
@@ -194,18 +187,7 @@ class Otto
       end
 
       def add_mcp_endpoint_route
-        mcp_route      = Otto::Route.new('POST', @http_endpoint, 'Otto::MCP::InternalHandler.handle_request')
-        mcp_route.otto = @otto_instance
-
-        @otto_instance.routes[:POST] ||= []
-        @otto_instance.routes[:POST] << mcp_route
-
-        # Keyed by the normalized path, as the router keys every literal route
-        # and normalizes PATH_INFO before the lookup: a configured trailing
-        # slash ('/a/') or the root ('/') otherwise registers a key the lookup
-        # can never hit, while Otto::MCP.endpoint_path? still claims the path.
-        @otto_instance.routes_literal[:POST] ||= {}
-        @otto_instance.routes_literal[:POST][Otto::Utils.normalize_path(@http_endpoint)] = mcp_route
+        add_literal_route('POST', @http_endpoint, 'Otto::MCP::InternalHandler.handle_request')
 
         # Ensure env carries endpoint for middlewares. Close over a local copy:
         # the proc must keep announcing the endpoint it was registered for even
@@ -219,90 +201,27 @@ class Otto
         }
       end
 
-      def register_resource(route_info)
-        uri         = route_info[:resource_uri]
-        handler_def = route_info[:handler]
+      # Keyed by the normalized path, as the router keys every literal route
+      # and normalizes PATH_INFO before the lookup: a configured trailing
+      # slash ('/a/') or the root ('/') otherwise registers a key the lookup
+      # can never hit, while Otto::MCP.endpoint_path? still claims the path.
+      def add_literal_route(verb, path, definition)
+        route      = Otto::Route.new(verb, path, definition)
+        route.otto = @otto_instance
 
-        # Parse handler definition
-        klass_method = handler_def.split(/\s+/).first.split('.')
-        klass_name   = klass_method[0..-2].join('::')
-        method_name  = klass_method.last
-
-        # Create resource handler. It receives the Rack env of the MCP request
-        # from Registry#read_resource and passes it on when the class method
-        # takes one argument, so a resource can check permissions per request.
-        handler = lambda do |env|
-          klass = Otto::Security::ConstantResolver.safe_const_get(klass_name)
-          args  = Otto::MCP::Registry.resource_handler_args(
-            klass.method(method_name), env, "Handler #{klass_name}.#{method_name} for resource #{uri}"
-          )
-          klass.public_send(method_name, *args)
-        rescue StandardError => e
-          Otto.logger.error "[MCP] Resource handler error for #{uri}: #{e.message}"
-          raise
-        end
-
-        # Register with protocol registry
-        @protocol.registry.register_resource(
-          uri,
-          extract_name_from_uri(uri),
-          "Resource: #{uri}",
-          'text/plain',
-          handler
-        )
-
-        Otto.logger.debug "[MCP] Registered resource: #{uri} -> #{handler_def}" if Otto.debug
-      end
-
-      def register_tool(route_info)
-        name        = route_info[:tool_name]
-        handler_def = route_info[:handler]
-
-        # Parse handler definition
-        klass_method = handler_def.split(/\s+/).first.split('.')
-        klass_name   = klass_method[0..-2].join('::')
-        method_name  = klass_method.last
-
-        # Create input schema - basic for now
-        input_schema = {
-          type: 'object',
-          properties: {},
-          required: [],
-        }
-
-        # Register with protocol registry
-        @protocol.registry.register_tool(
-          name,
-          "Tool: #{name}",
-          input_schema,
-          "#{klass_name}.#{method_name}"
-        )
-
-        Otto.logger.debug "[MCP] Registered tool: #{name} -> #{handler_def}" if Otto.debug
-      end
-
-      def extract_name_from_uri(uri)
-        uri.split('/').last || uri
+        key = verb.to_sym
+        @otto_instance.routes[key] ||= []
+        @otto_instance.routes[key] << route
+        @otto_instance.routes_literal[key] ||= {}
+        @otto_instance.routes_literal[key][Otto::Utils.normalize_path(path)] = route
       end
     end
 
     # Internal handler class for MCP protocol endpoints
     class InternalHandler
       def self.handle_request(req, res)
-        # The route dispatcher binds its owning Otto to this request's fiber.
-        otto_instance = otto if respond_to?(:otto)
-
-        if otto_instance.nil?
-          return [500, { 'content-type' => 'application/json' },
-                  [JSON.generate({ error: 'Otto instance not available' })]]
-        end
-
-        mcp_server = otto_instance.mcp_server
-
-        unless mcp_server&.enabled?
-          return [404, { 'content-type' => 'application/json' },
-                  [JSON.generate({ error: 'MCP not enabled' })]]
-        end
+        mcp_server, refusal = server_for_request
+        return refusal if refusal
 
         status, headers, body = mcp_server.protocol.handle_request(req.env)
 
@@ -311,6 +230,24 @@ class Otto
         res.body                     = body
         res.finish
       end
+
+      # @return [Array] the MCP server of the Otto that dispatched this
+      #   request and nil, or nil and the response to send instead
+      def self.server_for_request
+        # The route dispatcher binds its owning Otto to this request's fiber.
+        otto_instance = otto if respond_to?(:otto)
+
+        if otto_instance.nil?
+          return [nil, [500, { 'content-type' => 'application/json' },
+                        [JSON.generate({ error: 'Otto instance not available' })]]]
+        end
+
+        mcp_server = otto_instance.mcp_server
+        return [mcp_server, nil] if mcp_server&.enabled?
+
+        [nil, [404, { 'content-type' => 'application/json' }, [JSON.generate({ error: 'MCP not enabled' })]]]
+      end
+      private_class_method :server_for_request
     end
   end
 end

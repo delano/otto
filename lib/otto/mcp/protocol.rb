@@ -3,8 +3,11 @@
 # frozen_string_literal: true
 
 require 'json'
-require_relative 'registry'
+require 'securerandom'
+
 require_relative 'errors'
+require_relative 'json_body'
+require_relative 'registry'
 
 class Otto
   module MCP
@@ -60,15 +63,46 @@ class Otto
         end
 
         begin
-          body = request.body.read
-          data = JSON.parse(body)
+          data = JSONBody.parse(request.body.read)
         rescue JSON::ParserError
           return error_response(nil, -32_700, 'Parse error', 'Invalid JSON')
         end
 
+        handle_legacy_request(data, env)
+      end
+
+      # Log a handler failure without the exception's message, which can contain
+      # anything the handler touched. The log entry and the backtrace share an
+      # error_id, and the caller can be given the same id.
+      #
+      # @param event [String] log message
+      # @param env [Hash] Rack env
+      # @param error [StandardError]
+      # @param details [Hash] code and the tool or resource involved
+      # @return [String] the error_id
+      # @api private
+      def log_failure(event, env, error, details)
+        error_id = SecureRandom.hex(8)
+        details  = details.merge(violations: error.violations) if error.is_a?(OutputValidationError)
+        context  = Otto::LoggingHelpers.request_context(env).merge(details)
+                                       .merge(error_class: error.class.name, error_id: error_id)
+
+        Otto.structured_log(:error, event, context)
+        Otto::LoggingHelpers.log_backtrace(error, context)
+        error_id
+      end
+
+      private
+
+      def handle_legacy_request(data, env)
         unless valid_jsonrpc_request?(data)
           id = data['id'] if data.is_a?(Hash)
           return error_response(id, -32_600, 'Invalid Request', 'Missing jsonrpc, method, or id fields')
+        end
+
+        # The method handlers read params as an object.
+        unless data['params'].nil? || data['params'].is_a?(Hash)
+          return error_response(data['id'], -32_602, 'Invalid params', 'params must be an object')
         end
 
         case data['method']
@@ -86,8 +120,6 @@ class Otto
           error_response(data['id'], -32_601, 'Method not found', "Unknown method: #{data['method']}")
         end
       end
-
-      private
 
       def valid_jsonrpc_request?(data)
         data.is_a?(Hash) &&
@@ -129,9 +161,7 @@ class Otto
         begin
           resource = @registry.read_resource(uri, env)
         rescue StandardError => e
-          # Detail stays in the log: handler exceptions (Errno::*, constant
-          # resolution) can carry absolute paths and internals.
-          Otto.logger.error "[MCP] Resource read error for #{uri}: #{e.class}: #{e.message}"
+          log_failure('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
           return error_response(data['id'], -32_603, 'Internal error', 'Resource read failed')
         end
 
@@ -160,7 +190,8 @@ class Otto
         rescue Otto::MCP::ToolNotFoundError => e
           error_response(data['id'], -32_002, 'Tool not found', e.message)
         rescue StandardError => e
-          Otto.logger.error "[MCP] Tool call error for #{name}: #{e.class}: #{e.message}"
+          code = e.is_a?(OutputValidationError) ? 'tool_output_invalid' : 'tool_failed'
+          log_failure('MCP tool call failed', env, e, code: code, tool: name)
           error_response(data['id'], -32_603, 'Internal error', 'Tool execution failed')
         end
       end
@@ -179,16 +210,12 @@ class Otto
         error        = { code: code, message: message }
         error[:data] = data if data
 
-        body = JSON.generate({
-                               jsonrpc: '2.0',
-          id: id,
-          error: error,
-                             })
+        response = { jsonrpc: '2.0', id: id, error: error }
 
         # Map JSON-RPC error codes to HTTP status codes (see ERROR_STATUS_MAP).
         http_status = ERROR_STATUS_MAP[code] || (SERVER_ERROR_RANGE.cover?(code) ? 500 : 400)
 
-        [http_status, { 'content-type' => 'application/json' }, [body]]
+        [http_status, { 'content-type' => 'application/json' }, [JSON.generate(response)]]
       end
     end
   end

@@ -103,7 +103,7 @@ class Otto
 
         counter = options.fetch(:rate_limit_counter) { default_counter(pending_store) }
         if counter
-          versions = options.fetch(:protocol_versions, LEGACY_PROTOCOL_VERSIONS)
+          versions = options.fetch(:protocol_versions)
           return new(options.fetch(:caller_rate_limits, DEFAULTS), counter, options[:http_endpoint],
             digest_key: digest_key(options[:request_state_secret]), omit_null_id: !versions.intersect?(LEGACY_PROTOCOL_VERSIONS))
         end

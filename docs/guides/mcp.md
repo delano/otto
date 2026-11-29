@@ -604,8 +604,10 @@ What Otto does for a request under this revision:
 - **Ids.** An error for a request whose `id` could be read returns it. An
   endpoint that serves only `2026-07-28` leaves `id` out of an error for a
   request whose `id` could not be read, since that revision has no null id.
-  That includes the static-token `401` and the rate limiter's `429`, unless
-  another application in the process serves `2024-11-05` at the same path.
+  That includes the Origin `403`, the body limit `413`, the static-token
+  `401`, and the `429` and `503` of the caller limits. The `429` of the
+  limits per IP address leaves it out too, unless another application in the
+  process serves `2024-11-05` at the same path.
 - **Results.** Every result has `resultType` and names the server in
   `_meta`. Set the name and version with `server_info:`. `server/discover`
   also returns `instructions:` when that option is set.

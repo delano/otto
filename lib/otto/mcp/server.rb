@@ -97,6 +97,9 @@ class Otto
         end
 
         options = self.class.normalize_options(options)
+        # The served revisions are resolved once, so the caller limiter and the
+        # protocol settings agree on them.
+        options[:protocol_versions] ||= Settings.default.protocol_versions
 
         Validator.ensure_available! if options[:enable_validation]
         Otto::Security::RateLimiting.ensure_available! if options[:enable_rate_limiting]
@@ -122,10 +125,12 @@ class Otto
         @protocol.configure(build_settings(options, caller_limiter))
 
         # Every endpoint checks Origin, whichever revisions it serves, with an
-        # empty default list. Both revisions say "Servers **MUST** validate the
-        # `Origin` header on all incoming connections to prevent DNS rebinding
-        # attacks" (2024-11-05/basic/transports.mdx:55 and
-        # 2026-07-28/basic/transports/streamable-http.mdx:58-59).
+        # empty default list. For Streamable HTTP, 2026-07-28 says "Servers
+        # **MUST** validate the `Origin` header on all incoming connections to
+        # prevent DNS rebinding attacks."
+        # (basic/transports/streamable-http.mdx:58-59). 2024-11-05 has the same
+        # sentence only for HTTP with SSE (basic/transports.mdx:53-55), which
+        # this endpoint is not, so the check there is Otto's own rule.
         @allowed_origins = options.fetch(:allowed_origins, [])
 
         apply_rate_limits(options)
@@ -259,7 +264,8 @@ class Otto
         end
 
         # Pinned outside the body limit: the Origin check.
-        middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins, position: :outermost)
+        middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins,
+          omit_null_id: !@protocol.settings.legacy?, position: :outermost)
         Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
 
         # Outside authentication: rate limiting.
@@ -352,7 +358,7 @@ class Otto
 
       def build_settings(options, caller_limiter)
         defaults = Settings.default
-        versions = options.fetch(:protocol_versions, defaults.protocol_versions)
+        versions = options[:protocol_versions]
 
         Settings.new(
           protocol_versions: versions,

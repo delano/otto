@@ -48,8 +48,11 @@ RSpec.describe Otto::MCP::Protocol do
       expect(body.dig('error', 'code')).to eq(-32_020)
     end
 
-    it 'checks Origin with the empty default list' do
-      expect(modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })[0]).to eq(403)
+    it 'checks Origin with the empty default list, leaving the id out of the 403' do
+      status, _headers, body = modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })
+
+      expect(status).to eq(403)
+      expect(body).not_to have_key('id')
       expect(modern_call(otto, 'tools/list')[0]).to eq(200)
     end
   end
@@ -84,12 +87,16 @@ RSpec.describe Otto::MCP::Protocol do
       expect(otto.mcp_server.protected_resource_metadata).to be_nil
     end
 
-    # 2024-11-05/basic/transports.mdx:55: "Servers **MUST** validate the
+    # 2024-11-05/basic/transports.mdx:55 has "Servers **MUST** validate the
     # `Origin` header on all incoming connections to prevent DNS rebinding
-    # attacks"
-    it 'checks Origin with the empty default list' do
+    # attacks" for HTTP with SSE only. Otto checks Origin here as its own rule.
+    it 'checks Origin with the empty default list, with a null id in the 403' do
       expect(otto.middleware_stack).to include(Otto::MCP::OriginGuard)
-      expect(legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })[0]).to eq(403)
+
+      status, _headers, body = legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })
+
+      expect(status).to eq(403)
+      expect(body).to include('id' => nil)
       expect(legacy_call('tools/list')[0]).to eq(200)
     end
 

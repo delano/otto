@@ -4,6 +4,7 @@
 
 require 'json'
 
+require_relative 'auth/context'
 require_relative 'errors'
 require_relative 'tool'
 
@@ -44,22 +45,29 @@ class Otto
         @resources.key?(uri)
       end
 
-      def register_resource(uri, name, description, mime_type, handler)
+      # @param scopes [Array<String>, nil] scopes a caller must have to list
+      #   and read this resource
+      # @raise [ArgumentError] if the URI is registered with scopes, which a
+      #   later registration must not be able to drop
+      def register_resource(uri, name, description, mime_type, handler, scopes: nil)
+        raise ArgumentError, "MCP resource #{uri} requires scopes and cannot be replaced" if scoped_resource?(uri)
+
         @resources[uri] = {
           uri: uri,
           name: name,
           description: description,
           mimeType: mime_type,
           handler: handler,
+          scopes: Tool.normalize_scopes(scopes || [], "MCP resource #{uri}"),
         }
       end
 
       # Register an undeclared tool: Otto advertises +input_schema+ but does
       # not check arguments against it, and returns the handler's value as
-      # text. Use {#add_tool} for a tool whose schemas Otto enforces.
+      # text. Use {#add_tool} for a tool whose schemas and scopes Otto enforces.
       #
       # @raise [ArgumentError] if the name belongs to a declared tool, whose
-      #   schemas it would drop
+      #   schemas and scopes it would drop
       def register_tool(name, description, input_schema, handler)
         raise ArgumentError, "MCP tool #{name} is declared and cannot be replaced" if @tools[name]&.declared?
 
@@ -74,6 +82,13 @@ class Otto
         @tools[tool.name] = tool
       end
 
+      # @return [Boolean] true when any tool or resource requires a scope, so
+      #   that what a caller can list depends on who the caller is
+      def scoped?
+        @tools.each_value.any? { |tool| !tool.scopes.empty? } ||
+          @resources.each_value.any? { |resource| !resource[:scopes].empty? }
+      end
+
       # No tool or resource can be added, replaced or removed afterwards.
       #
       # @return [self]
@@ -84,9 +99,13 @@ class Otto
         freeze
       end
 
-      # @return [Array<Hash>] the resources, in registration order
-      def list_resources
-        @resources.values.map do |resource|
+      # @param auth [Otto::MCP::Auth::Context, nil] the verified caller
+      # @return [Array<Hash>] the resources that caller may read, in
+      #   registration order
+      def list_resources(auth = nil)
+        @resources.values.filter_map do |resource|
+          next unless permitted?(resource[:scopes], auth)
+
           {
             uri: resource[:uri],
             name: resource[:name],
@@ -96,17 +115,22 @@ class Otto
         end
       end
 
-      # @return [Array<Hash>] the tools, in registration order
-      def list_tools
-        @tools.values.map(&:listing)
+      # @param auth [Otto::MCP::Auth::Context, nil] the verified caller
+      # @return [Array<Hash>] the tools that caller may call, in registration
+      #   order
+      def list_tools(auth = nil)
+        @tools.values.select { |tool| tool.permits?(auth) }.map(&:listing)
       end
 
       # @param uri [String] resource URI
       # @param env [Hash, nil] Rack env of the MCP request, passed to a handler
       #   that takes one argument (see .resource_handler_args)
+      # @raise [Otto::MCP::InsufficientScopeError] if the caller in
+      #   +env['otto.mcp.auth']+ lacks a scope the resource requires
       def read_resource(uri, env = nil)
         resource = @resources[uri]
         return nil unless resource
+        raise InsufficientScopeError, resource[:scopes] unless permitted?(resource[:scopes], caller_in(env))
 
         # A handler that blows up propagates: it is an execution fault
         # (-32603/500), not a missing resource (-32001/404). Returning nil
@@ -124,21 +148,25 @@ class Otto
         }
       end
 
-      # Call a tool.
+      # Call a tool on behalf of the caller in +env['otto.mcp.auth']+.
       #
-      # Every way of invoking a tool handler goes through here, so the schema
-      # checks of a declared tool cannot be skipped.
+      # Every way of invoking a tool handler goes through here, so the scope
+      # check and, for a declared tool, the schema checks cannot be skipped by
+      # naming a tool that was left out of +tools/list+.
       #
       # @param name [String]
       # @param arguments [Hash]
       # @param env [Hash, nil] Rack env of the MCP request
       # @return [Hash] the tool result
       # @raise [Otto::MCP::ToolNotFoundError] if no such tool is registered
+      # @raise [Otto::MCP::InsufficientScopeError] if the caller lacks a scope
+      #   the tool requires
       # @raise [Otto::MCP::OutputValidationError] if a declared tool's return
       #   value does not conform to its output schema
       def call_tool(name, arguments, env)
         tool = @tools[name]
         raise ToolNotFoundError, "Tool not found: #{name}" unless tool
+        raise InsufficientScopeError, tool.scopes unless tool.permits?(caller_in(env))
 
         return text_result(tool.invoke(arguments, env)) unless tool.declared?
 
@@ -151,6 +179,20 @@ class Otto
       end
 
       private
+
+      def caller_in(env)
+        auth = env && env['otto.mcp.auth']
+        auth if auth.is_a?(Otto::MCP::Auth::Context)
+      end
+
+      def permitted?(scopes, auth)
+        scopes.empty? || (!auth.nil? && auth.grants?(scopes))
+      end
+
+      def scoped_resource?(uri)
+        existing = @resources[uri]
+        !existing.nil? && !existing[:scopes].empty?
+      end
 
       def text_result(value)
         { content: [{ type: 'text', text: value.to_s }] }

@@ -10,14 +10,15 @@ require_relative 'schema_validation'
 class Otto
   module MCP
     # One tool an MCP endpoint offers: what clients are told about it, what
-    # may be passed to it and what it may return.
+    # may be passed to it, what it may return and who may call it.
     #
     # A tool is either declared or undeclared.
     #
     # A declared tool comes from {Otto::MCP::Core#register_mcp_tool}. Otto
     # validates its arguments against the input schema before the handler
-    # runs, and validates the handler's return value against the output
-    # schema when there is one.
+    # runs, validates the handler's return value against the output schema
+    # when there is one, and calls it only for a caller whose verified scopes
+    # cover its scopes.
     #
     # An undeclared tool comes from a +TOOL+ route line or from the
     # four-argument {Otto::MCP::Registry#register_tool}. Otto advertises the
@@ -27,10 +28,14 @@ class Otto
       # Letters, digits, underscore, hyphen and dot, 1 to 128 characters.
       NAME = /\A[A-Za-z0-9_.-]{1,128}\z/
 
+      # An OAuth scope token (RFC 6749 section 3.3): printable ASCII without
+      # space, double quote or backslash.
+      SCOPE = /\A[\x21\x23-\x5B\x5D-\x7E]+\z/
+
       # At most this many argument violations are reported to the caller.
       MAX_REPORTED_VIOLATIONS = 10
 
-      attr_reader :name, :title, :description, :input_schema, :output_schema, :annotations, :handler
+      attr_reader :name, :title, :description, :input_schema, :output_schema, :scopes, :annotations, :handler
 
       # Build the tool a +TOOL+ route line or a positional registration
       # describes. Nothing is validated or enforced.
@@ -40,6 +45,18 @@ class Otto
         allocate.tap { |tool| tool.send(:initialize_undeclared, name, description, input_schema, handler) }
       end
 
+      # @param scopes [Object] value given as +scopes:+
+      # @param label [String] names the owner in the error message
+      # @return [Array<String>] frozen, without duplicates
+      # @raise [ArgumentError] unless every entry is an OAuth scope token
+      def self.normalize_scopes(scopes, label)
+        list    = scopes.is_a?(String) ? [scopes] : scopes.to_a
+        invalid = list.reject { |scope| scope.is_a?(String) && scope.match?(SCOPE) }.map(&:inspect)
+        raise ArgumentError, "#{label} scopes must be OAuth scope tokens, got #{invalid.join(', ')}" unless invalid.empty?
+
+        list.uniq.map(&:freeze).freeze
+      end
+
       # @param name [String]
       # @param handler [#call, String] takes +(arguments, env)+; a String
       #   names a class method as +"Namespace::Class.method"+
@@ -47,12 +64,14 @@ class Otto
       # @param input_schema [Hash] JSON Schema for the arguments; its root
       #   type must be +object+
       # @param output_schema [Hash, nil] JSON Schema for the return value
+      # @param scopes [Array<String>, nil] scopes a caller must have
       # @param title [String, nil] display name
       # @param annotations [Hash, nil] behavior hints passed to clients
-      # @raise [ArgumentError] for an invalid name, handler or schema
+      # @raise [ArgumentError] for an invalid name, handler, schema or scope
       # @raise [Otto::OptionalDependencyError] if json_schemer is not installed
+      # rubocop:disable-next Metrics/ParameterLists -- a keyword-only definition
       def initialize(name:, handler:, description:, input_schema:,
-                     output_schema: nil, title: nil, annotations: nil)
+                     output_schema: nil, scopes: nil, title: nil, annotations: nil)
         named = name.is_a?(String) && name.match?(NAME)
         raise ArgumentError, "MCP tool name #{name.inspect} must match #{NAME.inspect}" unless named
 
@@ -61,6 +80,7 @@ class Otto
         @title       = title&.to_s&.freeze
         @description = text!(description, "MCP tool #{name} description")
         @handler     = handler!(handler)
+        @scopes      = self.class.normalize_scopes(scopes || [], "MCP tool #{name}")
         @annotations = annotations && JSON.parse(JSON.generate(annotations), freeze: true)
 
         Validator.ensure_available!
@@ -74,6 +94,12 @@ class Otto
       # @return [Boolean] true when Otto enforces this tool's schemas
       def declared?
         @declared
+      end
+
+      # @param auth [Otto::MCP::Auth::Context, nil] the verified caller
+      # @return [Boolean] true when the caller may list and call this tool
+      def permits?(auth)
+        scopes.empty? || (!auth.nil? && auth.grants?(scopes))
       end
 
       # @return [Hash] the entry for this tool in a +tools/list+ result
@@ -138,6 +164,7 @@ class Otto
         @description  = description
         @input_schema = input_schema
         @handler      = handler
+        @scopes       = [].freeze
         freeze
       end
 

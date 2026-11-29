@@ -5,11 +5,13 @@
 require_relative 'protocol'
 require_relative 'registry'
 require_relative 'route_parser'
+require_relative 'auth/bearer'
 require_relative 'auth/token'
 require_relative 'schema_validation'
 require_relative 'rate_limiting'
 require_relative 'registration'
 require_relative 'options'
+require_relative 'settings'
 require_relative '../security/constant_resolver'
 require_relative '../core/redacted_inspect'
 
@@ -21,6 +23,15 @@ class Otto
       include Otto::MCP::Registration
 
       attr_reader :protocol, :otto_instance
+
+      # The document this endpoint publishes so an OAuth client can find its
+      # authorization servers (RFC 9728), or nil when the endpoint was not
+      # given a resource URI. Otto serves it at the well-known path beside
+      # the endpoint. An application mounted under a path prefix serves this
+      # Hash itself from the well-known path at the root of its origin.
+      #
+      # @return [Hash, nil] frozen, String-keyed
+      attr_reader :protected_resource_metadata
 
       # Normalize raw options into the canonical MCP option hash.
       #
@@ -81,6 +92,10 @@ class Otto
         @enable_validation     = options[:enable_validation]
         @enable_rate_limiting  = options[:enable_rate_limiting]
         @allow_unauthenticated = options[:allow_unauthenticated]
+        @authenticator         = build_authenticator(options)
+
+        @protected_resource_metadata = build_protected_resource_metadata(options)
+        @protocol.configure(build_settings)
 
         apply_rate_limits(options)
 
@@ -89,6 +104,7 @@ class Otto
 
         # Add MCP endpoint route to Otto
         add_mcp_endpoint_route
+        add_protected_resource_metadata_route
 
         warn_if_unauthenticated!
 
@@ -127,7 +143,7 @@ class Otto
       end
 
       def warn_if_unauthenticated!
-        return if @auth_tokens.any? || @allow_unauthenticated
+        return if @auth_tokens.any? || @authenticator || @allow_unauthenticated
 
         Otto.logger.warn format(UNAUTHENTICATED_WARNING, @http_endpoint)
       end
@@ -160,8 +176,8 @@ class Otto
         end
 
         # Middle: authentication, outside validation and inside rate limiting.
-        if @auth_tokens.any?
-          @auth = Otto::MCP::Auth::TokenAuth.new(@auth_tokens)
+        if @authenticator || @auth_tokens.any?
+          @auth = @authenticator || Otto::MCP::Auth::TokenAuth.new(@auth_tokens)
           @otto_instance.security_config.mcp_auth = @auth
           # Pass security_config explicitly: TokenMiddleware is not in
           # MiddlewareStack#middleware_needs_config?, so #wrap would build it
@@ -215,6 +231,40 @@ class Otto
         @otto_instance.routes_literal[key] ||= {}
         @otto_instance.routes_literal[key][Otto::Utils.normalize_path(path)] = route
       end
+
+      # The metadata document sits at the well-known path followed by the
+      # endpoint path, which is where a client looks when the endpoint's
+      # resource URI has that path and the application is mounted at the root.
+      def add_protected_resource_metadata_route
+        return unless @protected_resource_metadata
+
+        endpoint = Otto::Utils.normalize_path(@http_endpoint)
+        add_literal_route('GET', Auth::Challenge::WELL_KNOWN_PATH + (endpoint == '/' ? '' : endpoint),
+          'Otto::MCP::InternalHandler.protected_resource_metadata')
+      end
+
+      def build_authenticator(options)
+        return nil unless options[:authenticator]
+
+        Auth::BearerAuth.new(options[:authenticator],
+          resource_uri: options[:resource_uri],
+          challenge_scopes: options.fetch(:scopes_supported, []))
+      end
+
+      def build_protected_resource_metadata(options)
+        return nil unless options[:resource_uri]
+
+        {
+          'resource' => options[:resource_uri],
+          'authorization_servers' => options[:authorization_servers],
+          'scopes_supported' => options[:scopes_supported],
+          'bearer_methods_supported' => ['header'].freeze,
+        }.compact.freeze
+      end
+
+      def build_settings
+        Settings.new(auth: @authenticator)
+      end
     end
 
     # Internal handler class for MCP protocol endpoints
@@ -228,6 +278,18 @@ class Otto
         res.status                   = status
         headers.each { |k, v| res[k] = v }
         res.body                     = body
+        res.finish
+      end
+
+      # The OAuth protected resource metadata document. It is public: a
+      # client reads it before it has a token.
+      def self.protected_resource_metadata(_req, res)
+        mcp_server, refusal = server_for_request
+        return refusal if refusal
+
+        res.status          = 200
+        res['content-type'] = 'application/json'
+        res.body            = [JSON.generate(mcp_server.protected_resource_metadata)]
         res.finish
       end
 

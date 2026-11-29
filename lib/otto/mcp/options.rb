@@ -2,6 +2,8 @@
 #
 # frozen_string_literal: true
 
+require_relative 'option_rules'
+
 class Otto
   module MCP
     # Normalization of MCP configuration options.
@@ -49,6 +51,20 @@ class Otto
     #
     # Both scopes accept the canonical output of {.normalize}, so normalization
     # is idempotent under either.
+    #
+    # The options in {EXTENDED_ALIASES} select the authenticator.
+    # {.normalize} emits one of them
+    # only when it was supplied, so the canonical hash for options that
+    # predate them is unchanged. {Otto::MCP::OptionRules} validates their
+    # values and the combinations they allow.
+    #
+    # The +:constructor+ scope reads those options from their +mcp_+
+    # spellings only, and raises on a bare spelling. A bare +authenticator:+
+    # in the hash given to Otto.new may be an application's own option, so
+    # it is not read as MCP's; dropping it would leave the endpoint without
+    # what +authenticator:+ asked for. Normalization of a hash that
+    # has them is idempotent under +:explicit+, which is the scope
+    # {Otto::MCP::Server#enable!} applies to the canonical hash.
     module Options
       # Canonical MCP option keys and every accepted alias.
       # @api private
@@ -61,6 +77,27 @@ class Otto
              tools_per_minute: %i[tools_per_minute tool_calls_per_minute mcp_tool_calls_per_minute],
         allow_unauthenticated: %i[allow_unauthenticated mcp_allow_unauthenticated],
       }.freeze
+
+      # Options that have no entry in {OPTION_DEFAULTS}: absent from the
+      # canonical hash unless supplied. Same alias rule as {OPTION_ALIASES}.
+      # @api private
+      EXTENDED_ALIASES = {
+                authenticator: %i[authenticator mcp_authenticator],
+                 resource_uri: %i[resource_uri mcp_resource_uri],
+        authorization_servers: %i[authorization_servers mcp_authorization_servers],
+             scopes_supported: %i[scopes_supported mcp_scopes_supported],
+      }.freeze
+
+      # Every canonical key and its aliases.
+      # @api private
+      ALL_ALIASES = OPTION_ALIASES.merge(EXTENDED_ALIASES).freeze
+
+      # The spellings read from the hash given to Otto.new: every spelling of
+      # the options in {OPTION_ALIASES}, and the +mcp_+ spelling of the rest.
+      # @api private
+      CONSTRUCTOR_ALIASES = OPTION_ALIASES.merge(
+        EXTENDED_ALIASES.transform_values { |names| names.select { |name| name.start_with?('mcp_') }.freeze }
+      ).freeze
 
       # The endpoint paths Otto routes as exactly that path: +/+, or
       # +/+-separated segments of letters, digits, +-+, +.+, +_+ and +~+,
@@ -96,8 +133,8 @@ class Otto
       # Every key {.normalize} recognizes, per scope.
       # @api private
       RECOGNIZED_KEYS = {
-        constructor: (OPTION_ALIASES.values.flatten + GATING_KEYS).freeze,
-           explicit: OPTION_ALIASES.values.flatten.freeze,
+        constructor: (CONSTRUCTOR_ALIASES.values.flatten + GATING_KEYS).freeze,
+           explicit: ALL_ALIASES.values.flatten.freeze,
       }.freeze
 
       # Normalize a constructor- or #enable_mcp!-style option hash into the
@@ -111,18 +148,21 @@ class Otto
       #   (permissive about non-MCP keys)
       # @return [Hash] canonical hash with keys :http_endpoint, :auth_tokens,
       #   :enable_validation, :enable_rate_limiting, :requests_per_minute,
-      #   :tools_per_minute, :allow_unauthenticated
+      #   :tools_per_minute, :allow_unauthenticated, and each key of
+      #   {EXTENDED_ALIASES} that was supplied
       # @raise [ArgumentError] on an unrecognized key, conflicting aliases or
-      #   String/Symbol spellings, values of the wrong type, or auth tokens
-      #   supplied but empty/blank
+      #   String/Symbol spellings, values of the wrong type, auth tokens
+      #   supplied but empty/blank, or a combination
+      #   {Otto::MCP::OptionRules.check!} refuses
       def self.normalize(opts = {}, scope = :explicit)
         raise ArgumentError, "Unknown MCP option scope #{scope.inspect}; expected one of #{SCOPES.inspect}" unless SCOPES.include?(scope)
 
         opts = symbolize_keys(opts.to_h)
         reject_unrecognized_keys!(opts, scope)
+        reject_bare_extended_keys!(opts) if scope == :constructor
 
         canonical = OPTION_DEFAULTS.dup
-        OPTION_ALIASES.each do |key, key_aliases|
+        (scope == :constructor ? CONSTRUCTOR_ALIASES : ALL_ALIASES).each do |key, key_aliases|
           supplied = key_aliases.select { |a| opts.key?(a) }
           next if supplied.empty?
 
@@ -132,6 +172,7 @@ class Otto
           canonical[key] = coerce_option(key, values.first)
         end
 
+        OptionRules.check!(canonical)
         canonical
       end
 
@@ -185,10 +226,11 @@ class Otto
       end
       private_class_method :symbolize_keys
 
-      # Options whose values are not printed in an error message, which can
-      # reach a boot log or an error tracker.
+      # Every spelling of the options whose values a conflict error does not
+      # print: bearer tokens and the authenticator, whose #inspect can show
+      # what it was built with.
       # @api private
-      SECRET_SPELLINGS = OPTION_ALIASES.fetch(:auth_tokens)
+      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :authenticator).flatten.freeze
 
       # @api private
       def self.raise_conflict!(key, spellings)
@@ -225,6 +267,24 @@ class Otto
       end
       private_class_method :reject_unrecognized_keys!
 
+      # Otto.new reads the options in {EXTENDED_ALIASES} only under their
+      # +mcp_+ spelling, and is called with MCP enabled. A bare
+      # +authenticator:+ beside it would otherwise be dropped, and the
+      # endpoint would come up without the authentication it was meant to
+      # have.
+      # @api private
+      def self.reject_bare_extended_keys!(opts)
+        bare = EXTENDED_ALIASES.keys & opts.keys
+        return if bare.empty?
+
+        raise ArgumentError,
+              "Otto.new reads MCP option(s) #{bare.map { |key| "#{key}:" }.join(', ')} only as " \
+              "#{bare.map { |key| "mcp_#{key}:" }.join(', ')}. Use that spelling, or pass the options to " \
+              'enable_mcp!. While MCP is enabled, an application cannot keep an option of its own ' \
+              'under one of these names in the hash given to Otto.new.'
+      end
+      private_class_method :reject_bare_extended_keys!
+
       # @api private
       def self.coerce_option(key, value)
         case key
@@ -258,7 +318,7 @@ class Otto
 
           value
         else
-          value
+          OptionRules.coerce(key, value)
         end
       end
       private_class_method :coerce_option

@@ -258,7 +258,7 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
       invalid = call('tools/call', request_params(provider: 7))[2]
       valid   = call('tools/call', request_params)[2]
 
-      expect(invalid['result']).to include('isError' => true)
+      expect(invalid['error']).to include('code' => -32_602, 'message' => 'Invalid params')
       expect(valid['result']).to eq(
         'content' => [{ 'type' => 'text', 'text' => '{"operation_id":"op_1","state":"awaiting_input"}' }],
         'structuredContent' => { 'operation_id' => 'op_1', 'state' => 'awaiting_input' }

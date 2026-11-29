@@ -198,12 +198,16 @@ RSpec.describe Otto::MCP::Registration do
       expect(tool.dig('inputSchema', 'additionalProperties')).to be(false)
     end
 
-    it 'answers arguments that do not conform with a tool error, without running the handler' do
+    # 2024-11-05 lists invalid arguments among the protocol errors.
+    it 'answers arguments that do not conform with -32602 and the violations, without running the handler' do
       status, body = post('tools/call', 'name' => 'status', 'arguments' => { 'secret' => 'hunter2' })
 
-      expect(status).to eq(200)
-      expect(body.dig('result', 'isError')).to be(true)
-      expect(body.dig('result', 'content', 0, 'text')).to start_with('Invalid arguments for tool status: ')
+      expect(status).to eq(400)
+      expect(body).to match('jsonrpc' => '2.0', 'id' => 1, 'error' => {
+                              'code' => -32_602, 'message' => 'Invalid params',
+                              'data' => contain_exactly('object at root is missing required properties: operation_id',
+                                'object property at `/secret` is a disallowed additional property')
+                            })
       expect(body.to_json).not_to include('hunter2')
       expect(invocations).to be_empty
     end

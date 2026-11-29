@@ -284,11 +284,15 @@ class Otto
         return [error_response(id, -32_602, 'Invalid params', 'arguments must be an object'), 'invalid_request'] unless arguments.is_a?(Hash)
 
         env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
-        result, outcome   = @registry.invoke_tool(name, arguments, env)
+        result, outcome   = @registry.invoke_tool(name, arguments, env, protocol_error: true)
         result            = INPUT_REQUEST_UNSUPPORTED if result.is_a?(InputRequired)
         [success_response(id, result), outcome]
       rescue Otto::MCP::ToolNotFoundError => e
         [error_response(id, -32_602, 'Tool not found', e.message), 'invalid_request']
+      rescue InvalidArgumentsError => e
+        # 2024-11-05 lists invalid arguments among the protocol errors, as
+        # the answer to an arguments member that is not an object is.
+        [error_response(id, -32_602, 'Invalid params', e.violations), 'invalid_arguments']
       rescue InsufficientScopeError => e
         [insufficient_scope_response(id, e, env, tool: name), 'refused_scope']
       rescue StandardError => e

@@ -214,12 +214,18 @@ class Otto
 
       # {#call_tool}, and what the call ended as for the audit line.
       #
+      # @param protocol_error [Boolean] raise for arguments that fail a
+      #   declared tool's input schema, instead of returning a tool result
+      #   with +isError: true+ and +"invalid_arguments"+. The 2024-11-05
+      #   handler answers them with a JSON-RPC error.
       # @return [Array(Hash, String)] the result or the handler's
       #   {Otto::MCP::InputRequired}, and +"ok"+, +"tool_error"+,
       #   +"invalid_arguments"+ or +"input_required"+
       # @raise (see #call_tool)
+      # @raise [Otto::MCP::InvalidArgumentsError] with +protocol_error+, if
+      #   a declared tool's arguments fail its input schema
       # @api private
-      def invoke_tool(name, arguments, env)
+      def invoke_tool(name, arguments, env, protocol_error: false)
         tool = @tools[name]
         raise ToolNotFoundError, "Tool not found: #{name}" unless tool
         raise InsufficientScopeError, tool.scopes unless tool.permits?(caller_in(env))
@@ -230,7 +236,11 @@ class Otto
         end
 
         violations = tool.input_violations(arguments).map { |violation| violation[0, MAX_VIOLATION_CHARS] }
-        return [error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}"), 'invalid_arguments'] unless violations.empty?
+        unless violations.empty?
+          raise InvalidArgumentsError, violations if protocol_error
+
+          return [error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}"), 'invalid_arguments']
+        end
 
         result = declared_result(tool, tool.invoke(arguments, env))
         [result, outcome_of(result)]

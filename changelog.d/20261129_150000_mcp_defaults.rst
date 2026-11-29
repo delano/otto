@@ -1,0 +1,43 @@
+Changed
+-------
+
+- An MCP endpoint serves ``2026-07-28`` unless ``protocol_versions:``
+  (``mcp_protocol_versions:`` on ``Otto.new``) selects other revisions.
+  ``2024-11-05``, which an endpoint served before this release, is served
+  only when the option names it. An endpoint enabled without the option
+  answers a ``2024-11-05`` request, which has no ``MCP-Protocol-Version``
+  header, with ``400`` and ``-32020``.
+
+- The ``401`` for a missing or invalid static token has the JSON-RPC error
+  code ``401`` (``Otto::MCP::UNAUTHORIZED``), and the ``429`` of the MCP rate
+  limits per IP address has the code ``429``
+  (``Otto::MCP::TOO_MANY_REQUESTS``), under both revisions. Both had
+  ``-32000``, from the range that revision ``2026-07-28`` keeps for legacy
+  codes.
+
+- Under ``2024-11-05`` an unknown tool gets ``400`` and ``-32602``, where it
+  got ``404`` and ``-32002``, and an unknown resource gets ``-32002``, where
+  it got ``-32001``, still with ``404``. These are the codes that revision's
+  tools and resources pages give.
+
+Security
+--------
+
+- Every MCP endpoint checks the ``Origin`` header, including one that serves
+  only ``2024-11-05``. With the empty default list, a request whose
+  ``Origin`` is not listed gets ``403``. A request with no ``Origin`` header
+  passes.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` and ``docs/migrating/v2.14.0.md`` describe the new
+  defaults and error codes.
+
+AI Assistance
+-------------
+
+- The default changes were made with AI assistance, from a review of the MCP
+  security gap analysis against the specification text at commit
+  ``bd5bc16`` of modelcontextprotocol/modelcontextprotocol, for revisions
+  ``2024-11-05`` and ``2026-07-28``.

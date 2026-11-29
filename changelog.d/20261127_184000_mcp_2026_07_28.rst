@@ -1,0 +1,64 @@
+Added
+-----
+
+- The ``protocol_versions:`` MCP option selects the revisions an endpoint
+  serves: ``2026-07-28`` (the default), ``2024-11-05`` (the only one before
+  this release), or both. Under ``2026-07-28`` Otto serves
+  ``server/discover``, ``tools/list``, ``tools/call``, ``resources/list`` and
+  ``resources/read`` without an ``initialize`` handshake; requires the
+  ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name`` headers to match
+  the request body, and refuses an ``Mcp-Name`` with a byte other than
+  visible ASCII, space or tab; adds ``resultType``, the server's name and
+  version, and caching hints to results; and answers ``GET`` and ``DELETE``
+  on the endpoint with ``405``. An endpoint that serves only ``2026-07-28``
+  leaves the null ``id`` out of its errors, including the static-token
+  ``401`` and the rate limiter's ``429``. ``server_info:``, ``instructions:`` and
+  ``cache_ttl_ms:`` set what those results report. Prompts,
+  ``subscriptions/listen``, streamed responses, pagination cursors and
+  ``x-mcp-header`` are not implemented.
+
+- A tool handler can return ``Otto::MCP::InputRequired.url`` to send the
+  person at the MCP client to a page, for input that must not pass through
+  the client or the model. Under ``2026-07-28`` Otto answers the call with a
+  URL elicitation request and an encrypted ``requestState`` that opens only
+  for the same issuer, subject, client and tenant repeating the same call
+  with the same arguments at the same endpoint before it expires. The
+  handler reads the verified state, the
+  caller and the client's declared capabilities from
+  ``env['otto.mcp.call']``. Otto sends the request only to a verified caller
+  whose context names a ``client_id`` and whose client declared URL
+  elicitation. ``request_state_secret:`` sets the key material; without it
+  each process generates its own.
+
+- The ``allowed_origins:`` MCP option lists the origins a browser may call
+  the endpoint from. The endpoint answers ``403`` to a request whose
+  ``Origin`` header is not listed, and lists none by default.
+
+Changed
+-------
+
+- Under ``2026-07-28`` the error for a failed tool or resource handler
+  includes the ``error_id`` of its log entry. An input request that cannot
+  be sent to the caller is logged with the code ``input_request_unbound``.
+
+Security
+--------
+
+- ``request_state_secret`` (in either spelling) is redacted in
+  ``Otto#option`` and in the error raised for two conflicting spellings.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` covers MCP ``2026-07-28`` and URL input requests,
+  and lists the parts of ``2026-07-28`` Otto does not implement.
+
+AI Assistance
+-------------
+
+- The ``2026-07-28`` handler and input requests were designed and
+  implemented with AI assistance against the ``2026-07-28`` specification
+  text at commit ``bd5bc16`` of modelcontextprotocol/modelcontextprotocol.
+  The specs include an end-to-end handoff with separate requester, reader
+  and other-client callers, and check that neither a submitted secret nor a
+  bearer token reaches a response or a log.

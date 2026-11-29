@@ -1,0 +1,41 @@
+Changed
+-------
+
+- The MCP refusals sent before the body is read (the Origin ``403``, the
+  body limit ``413``, both ``401`` responses, the ``429`` of the limits per
+  IP address, and the ``429`` and ``503`` of the caller request limits) go
+  by the request. On an endpoint that serves only ``2026-07-28``, and for a
+  request whose ``MCP-Protocol-Version`` header names any version other than
+  ``2024-11-05`` on an endpoint that serves both revisions, each is a
+  JSON-RPC error with no ``id``.
+  Every other request on an endpoint that serves ``2024-11-05`` gets the HTTP
+  status and its headers (``WWW-Authenticate``, ``Retry-After``) with an
+  empty body, since a ``2024-11-05`` error has an ``id``. They used to go by
+  the endpoint, and an endpoint that served ``2024-11-05`` sent a null
+  ``id``, or none in the ``401`` with an authenticator, to every request.
+
+Fixed
+-----
+
+- With ``enable_validation``, the ``400`` for an invalid request envelope
+  returns the request's ``id`` only when it is a String or an Integer, as the
+  ``2026-07-28`` dispatcher does. It returned a Boolean, a Float, an Array or
+  a Hash ``id`` as it was.
+
+- ``allowed_origins:`` and the request's ``Origin`` are compared without the
+  scheme's default port, so ``https://ui.example:443`` admits the
+  ``https://ui.example`` a browser sends. Another port still has to match.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` describes the ids of refusals sent before the body
+  is read, and ``docs/migrating/v2.14.0.md`` lists the three changes.
+
+AI Assistance
+-------------
+
+- These changes were made with AI assistance, from a review of the MCP
+  endpoint checked against the schemas of revisions ``2024-11-05`` and
+  ``2026-07-28`` at commit ``bd5bc16`` of
+  modelcontextprotocol/modelcontextprotocol.

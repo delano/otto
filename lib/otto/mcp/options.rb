@@ -2,6 +2,8 @@
 #
 # frozen_string_literal: true
 
+require_relative 'option_rules'
+
 class Otto
   module MCP
     # Normalization of MCP configuration options.
@@ -49,6 +51,20 @@ class Otto
     #
     # Both scopes accept the canonical output of {.normalize}, so normalization
     # is idempotent under either.
+    #
+    # The options in {EXTENDED_ALIASES} select the protocol revisions, the
+    # authenticator, the hosted profile and the request guards. {.normalize} emits one of them
+    # only when it was supplied, so the canonical hash for options that
+    # predate them is unchanged. {Otto::MCP::OptionRules} validates their
+    # values and the combinations they allow.
+    #
+    # The +:constructor+ scope reads those options from their +mcp_+
+    # spellings only, and raises on a bare spelling. A bare +hosted:+ in the
+    # hash given to Otto.new may be an application's own option, so it is
+    # not read as MCP's; dropping it would leave the endpoint without what
+    # +hosted:+ or +authenticator:+ asked for. Normalization of a hash that
+    # has them is idempotent under +:explicit+, which is the scope
+    # {Otto::MCP::Server#enable!} applies to the canonical hash.
     module Options
       # Canonical MCP option keys and every accepted alias.
       # @api private
@@ -62,6 +78,49 @@ class Otto
         allow_unauthenticated: %i[allow_unauthenticated mcp_allow_unauthenticated],
       }.freeze
 
+      # Options that have no entry in {OPTION_DEFAULTS}: absent from the
+      # canonical hash unless supplied. Same alias rule as {OPTION_ALIASES}.
+      # @api private
+      EXTENDED_ALIASES = {
+            protocol_versions: %i[protocol_versions mcp_protocol_versions],
+                       hosted: %i[hosted mcp_hosted],
+                authenticator: %i[authenticator mcp_authenticator],
+                 resource_uri: %i[resource_uri mcp_resource_uri],
+        authorization_servers: %i[authorization_servers mcp_authorization_servers],
+             scopes_supported: %i[scopes_supported mcp_scopes_supported],
+               implied_scopes: %i[implied_scopes mcp_implied_scopes],
+              allowed_origins: %i[allowed_origins mcp_allowed_origins],
+         request_state_secret: %i[request_state_secret mcp_request_state_secret],
+                  server_info: %i[server_info mcp_server_info],
+                 instructions: %i[instructions mcp_instructions],
+                 cache_ttl_ms: %i[cache_ttl_ms mcp_cache_ttl_ms],
+           caller_rate_limits: %i[caller_rate_limits mcp_caller_rate_limits],
+           rate_limit_counter: %i[rate_limit_counter mcp_rate_limit_counter],
+               max_body_bytes: %i[max_body_bytes mcp_max_body_bytes],
+                        audit: %i[audit mcp_audit],
+        input_request_origins: %i[input_request_origins mcp_input_request_origins],
+      }.freeze
+
+      # Every canonical key and its aliases.
+      # @api private
+      ALL_ALIASES = OPTION_ALIASES.merge(EXTENDED_ALIASES).freeze
+
+      # The spellings read from the hash given to Otto.new: every spelling of
+      # the options in {OPTION_ALIASES}, and the +mcp_+ spelling of the rest.
+      # @api private
+      CONSTRUCTOR_ALIASES = OPTION_ALIASES.merge(
+        EXTENDED_ALIASES.transform_values { |names| names.select { |name| name.start_with?('mcp_') }.freeze }
+      ).freeze
+
+      # The endpoint paths Otto routes as exactly that path: +/+, or
+      # +/+-separated segments of letters, digits, +-+, +.+, +_+ and +~+,
+      # with an optional trailing +/+. Otto::Route compiles a path into a
+      # regular expression and escapes only some characters, so a +:name+
+      # segment, +*+, or a character such as +?+, +[+ or +|+ makes it match
+      # other paths too.
+      # @api private
+      LITERAL_PATH = %r{\A(?:/|(?:/[A-Za-z0-9._~-]+)+/?)\z}
+
       # @api private
       SCOPES = %i[constructor explicit].freeze
 
@@ -72,9 +131,28 @@ class Otto
                   auth_tokens: [].freeze,
             enable_validation: true,
          enable_rate_limiting: true,
-          requests_per_minute: 60,
-             tools_per_minute: 20,
         allow_unauthenticated: false,
+      }.freeze
+
+      # The limits per IP address when they are not given. They depend on
+      # whether the endpoint counts each verified caller, which is known only
+      # once a counter is found, so {Otto::MCP::Server#enable!} applies them
+      # with {.per_ip_limits} rather than {.normalize}.
+      # @api private
+      PER_IP_DEFAULTS = {
+        requests_per_minute: 60,
+           tools_per_minute: 20,
+      }.freeze
+
+      # The limits per IP address of an endpoint that counts each verified
+      # caller. They count every request before the caller is known, so
+      # callers whose client reaches the endpoint from one shared address
+      # share them. The request limit is five times the default request limit
+      # per caller, and tool calls are counted per caller and tenant only.
+      # @api private
+      PER_IP_DEFAULTS_WITH_CALLER_LIMITS = {
+        requests_per_minute: 600,
+           tools_per_minute: false,
       }.freeze
 
       # +mcp_+-prefixed constructor keys that gate *whether* MCP is enabled
@@ -87,8 +165,8 @@ class Otto
       # Every key {.normalize} recognizes, per scope.
       # @api private
       RECOGNIZED_KEYS = {
-        constructor: (OPTION_ALIASES.values.flatten + GATING_KEYS).freeze,
-           explicit: OPTION_ALIASES.values.flatten.freeze,
+        constructor: (CONSTRUCTOR_ALIASES.values.flatten + GATING_KEYS).freeze,
+           explicit: ALL_ALIASES.values.flatten.freeze,
       }.freeze
 
       # Normalize a constructor- or #enable_mcp!-style option hash into the
@@ -101,19 +179,23 @@ class Otto
       # @param scope [Symbol] :explicit (strict; the default) or :constructor
       #   (permissive about non-MCP keys)
       # @return [Hash] canonical hash with keys :http_endpoint, :auth_tokens,
-      #   :enable_validation, :enable_rate_limiting, :requests_per_minute,
-      #   :tools_per_minute, :allow_unauthenticated
+      #   :enable_validation, :enable_rate_limiting, :allow_unauthenticated,
+      #   :requests_per_minute and :tools_per_minute when supplied (see
+      #   {.per_ip_limits}), and each key of {EXTENDED_ALIASES} that was
+      #   supplied
       # @raise [ArgumentError] on an unrecognized key, conflicting aliases or
-      #   String/Symbol spellings, values of the wrong type, or auth tokens
-      #   supplied but empty/blank
+      #   String/Symbol spellings, values of the wrong type, auth tokens
+      #   supplied but empty/blank, or a combination
+      #   {Otto::MCP::OptionRules.check!} refuses
       def self.normalize(opts = {}, scope = :explicit)
         raise ArgumentError, "Unknown MCP option scope #{scope.inspect}; expected one of #{SCOPES.inspect}" unless SCOPES.include?(scope)
 
         opts = symbolize_keys(opts.to_h)
         reject_unrecognized_keys!(opts, scope)
+        reject_bare_extended_keys!(opts) if scope == :constructor
 
         canonical = OPTION_DEFAULTS.dup
-        OPTION_ALIASES.each do |key, key_aliases|
+        (scope == :constructor ? CONSTRUCTOR_ALIASES : ALL_ALIASES).each do |key, key_aliases|
           supplied = key_aliases.select { |a| opts.key?(a) }
           next if supplied.empty?
 
@@ -123,7 +205,19 @@ class Otto
           canonical[key] = coerce_option(key, values.first)
         end
 
+        OptionRules.check!(canonical)
         canonical
+      end
+
+      # @param canonical [Hash] options from {.normalize}
+      # @param caller_limits [Boolean] whether the endpoint counts each
+      #   verified caller
+      # @return [Hash] +:requests_per_minute+ and +:tools_per_minute+, the
+      #   values given or the defaults for the endpoint
+      # @api private
+      def self.per_ip_limits(canonical, caller_limits:)
+        defaults = caller_limits ? PER_IP_DEFAULTS_WITH_CALLER_LIMITS : PER_IP_DEFAULTS
+        defaults.merge(canonical.slice(*defaults.keys))
       end
 
       # Read the constructor-only gating keys (+mcp_enabled+, +mcp_http+,
@@ -176,11 +270,19 @@ class Otto
       end
       private_class_method :symbolize_keys
 
+      # Every spelling of the options whose values a conflict error does not
+      # print: bearer tokens, key material, and the callables, whose #inspect
+      # can show what they were built with.
+      # @api private
+      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :request_state_secret, :authenticator, :rate_limit_counter,
+        :audit).flatten.freeze
+
       # @api private
       def self.raise_conflict!(key, spellings)
-        raise ArgumentError,
-              "Conflicting MCP options for #{key}: " \
-              "#{spellings.map { |spelling, value| "#{spelling.inspect}=#{value.inspect}" }.join(', ')}"
+        secret = SECRET_SPELLINGS.include?(key)
+        shown  = spellings.map { |spelling, value| "#{spelling.inspect}=#{secret ? '[REDACTED]' : value.inspect}" }
+
+        raise ArgumentError, "Conflicting MCP options for #{key}: #{shown.join(', ')}"
       end
       private_class_method :raise_conflict!
 
@@ -210,6 +312,32 @@ class Otto
       end
       private_class_method :reject_unrecognized_keys!
 
+      # Otto.new reads the options in {EXTENDED_ALIASES} only under their
+      # +mcp_+ spelling, and is called with MCP enabled. A bare
+      # +authenticator:+ or +hosted:+ beside it would otherwise be dropped,
+      # and the endpoint would come up without the authentication or the
+      # hosted checks it was meant to have.
+      # @api private
+      def self.reject_bare_extended_keys!(opts)
+        bare = EXTENDED_ALIASES.keys & opts.keys
+        return if bare.empty?
+
+        raise ArgumentError,
+              "Otto.new reads MCP option(s) #{bare.map { |key| "#{key}:" }.join(', ')} only as " \
+              "#{bare.map { |key| "mcp_#{key}:" }.join(', ')}. Use that spelling, or pass the options to " \
+              'enable_mcp!. While MCP is enabled, an application cannot keep an option of its own ' \
+              'under one of these names in the hash given to Otto.new.'
+      end
+      private_class_method :reject_bare_extended_keys!
+
+      # @api private
+      def self.positive_integer!(key, value, alternative = '')
+        return value if value.is_a?(Integer) && value.positive?
+
+        raise ArgumentError, "MCP #{key} must be a positive Integer#{alternative}, got #{value.inspect}"
+      end
+      private_class_method :positive_integer!
+
       # @api private
       def self.coerce_option(key, value)
         case key
@@ -217,22 +345,34 @@ class Otto
           coerce_auth_tokens!(value)
         when :enable_validation, :enable_rate_limiting, :allow_unauthenticated
           coerce_boolean!(key, value)
-        when :requests_per_minute, :tools_per_minute
-          unless value.is_a?(Integer) && value.positive?
-            raise ArgumentError,
-                  "MCP #{key} must be a positive Integer, got #{value.inspect}"
-          end
-
-          value
+        when :requests_per_minute
+          positive_integer!(key, value)
+        when :tools_per_minute
+          # false leaves tool calls out of the limits per IP address.
+          value == false ? value : positive_integer!(key, value, ' or false')
         when :http_endpoint
           unless value.is_a?(String) && value.start_with?('/')
             raise ArgumentError,
                   "MCP http_endpoint must be a String path starting with '/', got #{value.inspect}"
           end
 
-          value
+          # The router would match any other path as a pattern, while the MCP
+          # authentication, validation and rate-limit guards compare the path
+          # exactly. A request for /acme/mcp would reach an endpoint at
+          # /:tenant/mcp, and one for /mcp an endpoint at /mcp/?, without
+          # passing any of them.
+          unless value.match?(LITERAL_PATH)
+            raise ArgumentError,
+                  "MCP http_endpoint must be a literal path of '/'-separated segments of letters, digits, " \
+                  "'-', '.', '_' and '~', got #{value.inspect}"
+          end
+
+          # A frozen copy: the route keeps its own copy of the path, and the
+          # guards compare this one, so a later change to the caller's String
+          # must not reach it.
+          String.new(value).freeze
         else
-          value
+          OptionRules.coerce(key, value)
         end
       end
       private_class_method :coerce_option

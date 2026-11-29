@@ -123,6 +123,7 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
       let(:token) { 'multi-app-token' }
       let(:match_data) { { limit: 1, period: 60, epoch_time: Time.now.to_i } }
 
+      # A 2024-11-05 request, sent to endpoints that serve that revision.
       def mcp_env(path, ip: '203.0.113.9')
         Rack::MockRequest.env_for(
           path,
@@ -135,7 +136,8 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
       end
 
       def mcp_app(endpoint, **opts)
-        otto = Otto.new(nil, { mcp_enabled: true, mcp_endpoint: endpoint, auth_tokens: [token] }.merge(opts))
+        otto = Otto.new(nil, { mcp_enabled: true, mcp_protocol_versions: '2024-11-05', mcp_endpoint: endpoint,
+                               auth_tokens: [token] }.merge(opts))
         Otto.unfreeze_for_testing(otto)
         otto
       end
@@ -258,6 +260,19 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
         expect(throttle.block.call(tools_call_request('/admin'))).to be_nil
       end
 
+      # Rack::Attack runs this block outside Otto. A body that is JSON but
+      # not an object used to raise out of it, past every error handler.
+      it 'does not raise for a body that is valid JSON but not an object' do
+        Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a')
+        throttle = Rack::Attack.throttles['mcp_tool_calls:/a']
+
+        ['[{"method":"tools/call"}]', '7', '"tools/call"', 'null', "{\"id\":\"\xFF\"}", '{"x":1e400}'].each do |payload|
+          env = Rack::MockRequest.env_for('/a', method: 'POST', input: payload, 'CONTENT_TYPE' => 'application/json')
+
+          expect(throttle.block.call(Rack::Attack::Request.new(env))).to be_nil
+        end
+      end
+
       it 'does not claim every route when the endpoint is the root' do
         Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/')
         throttle = Rack::Attack.throttles['mcp_requests:/']
@@ -313,6 +328,71 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
 
         expect(status).to eq(429)
         expect(JSON.parse(body.join)).to include('jsonrpc' => '2.0')
+      end
+
+      # Rack::Attack runs before the body is read, so the id is unknown. A
+      # 2026-07-28 error may leave it out and a 2024-11-05 error has one, so
+      # a request answered under 2024-11-05 gets an empty body.
+      describe 'the body of the JSON-RPC 429' do
+        def throttled(path, header = nil)
+          env = { 'rack.attack.match_data' => match_data }
+          env['HTTP_MCP_PROTOCOL_VERSION'] = header if header
+          status, headers, body = Rack::Attack.throttled_responder.call(bare_request(path, env))
+          text                  = body.join
+          [status, headers, text.empty? ? nil : JSON.parse(text)]
+        end
+
+        it 'has the code 429 and no id on an endpoint that serves only 2026-07-28, whatever the header' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_protocol_versions: %w[2026-07-28])
+
+          [nil, '2024-11-05'].each do |header|
+            _status, headers, body = throttled('/a', header)
+
+            expect(headers['content-type']).to eq('application/json')
+            expect(body).to include('jsonrpc' => '2.0', 'error' => include('code' => 429))
+            expect(body).not_to have_key('id')
+          end
+        end
+
+        it 'is empty, with Retry-After, on an endpoint that serves only 2024-11-05' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_protocol_versions: %w[2024-11-05])
+
+          status, headers, body = throttled('/a', '2026-07-28')
+
+          expect([status, body]).to eq([429, nil])
+          expect(headers['retry-after']).to match(/\A\d+\z/)
+          expect(headers).not_to have_key('content-type')
+        end
+
+        it 'goes by the request header on an endpoint that serves both' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_protocol_versions: %w[2026-07-28 2024-11-05])
+
+          expect(throttled('/a', '2026-07-28')[2]).not_to have_key('id')
+          expect(throttled('/a')[2]).to be_nil
+          expect(throttled('/a', '2024-11-05')[2]).to be_nil
+        end
+
+        it 'goes by every revision served at the path when two applications share it' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_protocol_versions: %w[2026-07-28])
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a', mcp_protocol_versions: %w[2024-11-05])
+
+          expect(Otto::MCP::RateLimiter.registered_protocol_versions('/a')).to eq(%w[2026-07-28 2024-11-05])
+          expect(throttled('/a', '2026-07-28')[2]).not_to have_key('id')
+          expect(throttled('/a')[2]).to be_nil
+        end
+
+        it 'reads an endpoint registered without revisions as one that serves 2026-07-28' do
+          Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/a')
+
+          expect(throttled('/a')[2]).not_to have_key('id')
+        end
+
+        it 'is decided by the revisions enable_mcp! was given' do
+          otto = Otto.new
+          otto.enable_mcp!(protocol_versions: %w[2026-07-28 2024-11-05], allow_unauthenticated: true)
+
+          expect(otto.security_config.rate_limiting_config).to include(mcp_protocol_versions: %w[2026-07-28 2024-11-05])
+        end
       end
     end
 
@@ -384,7 +464,8 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
         Rack::Attack.cache.store = RackAttackTestStore.new
 
         token = 'mounted-token'
-        otto  = Otto.new(nil, mcp_enabled: true, mcp_endpoint: '/_mcp', auth_tokens: [token], requests_per_minute: 1)
+        otto  = Otto.new(nil, mcp_enabled: true, mcp_protocol_versions: '2024-11-05', mcp_endpoint: '/_mcp',
+                              auth_tokens: [token], requests_per_minute: 1)
         Otto.unfreeze_for_testing(otto)
 
         # Rack::Attack goes inside the map so it sees the same SCRIPT_NAME /
@@ -410,9 +491,12 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
         first  = stack.call(env.call)
         second = stack.call(env.call)
 
+        # A 2024-11-05 request is refused before its body is read, so the
+        # 429 has no body.
         expect(first.first).to eq(200)
         expect(second.first).to eq(429)
-        expect(JSON.parse(second.last.join)).to include('jsonrpc' => '2.0')
+        expect(second[1]['retry-after']).to match(/\A\d+\z/)
+        expect(second.last.join).to eq('')
       end
     end
   end
@@ -478,7 +562,7 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
   end
 
   describe 'Rate limiting responses' do
-    it 'configures JSON-RPC error responses for MCP endpoints' do
+    it 'configures JSON-RPC error responses with the code 429 for MCP endpoints' do
       # Test that the MCP rate limiter sets up proper response format
       Otto::MCP::RateLimiter.configure_rack_attack!({})
 
@@ -500,7 +584,7 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
 
       response = JSON.parse(body.join)
       expect(response['jsonrpc']).to eq('2.0')
-      expect(response['error']['code']).to eq(-32_000)
+      expect(response['error']['code']).to eq(429)
     end
   end
 

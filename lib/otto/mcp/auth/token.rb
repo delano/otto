@@ -6,6 +6,9 @@ require 'json'
 require 'rack/utils'
 
 require_relative '../endpoint'
+require_relative '../error_response'
+require_relative '../errors'
+require_relative 'context'
 require_relative '../../core/redacted_inspect'
 
 class Otto
@@ -22,11 +25,17 @@ class Otto
           @tokens = Otto::Core::RedactedInspect.secret(Array(tokens).to_set).freeze
         end
 
+        # A refusal is logged: a request with no credential at info, since it
+        # can be a client finding out that the endpoint needs one, and an
+        # Authorization header of another scheme or a token that matches none
+        # as a warning.
         def authenticate(env)
           token = extract_token(env)
-          return false unless token
+          return true if token && valid_token?(token)
+          return refused(:warn, 'MCP token refused', env) if token
+          return refused(:info, 'MCP request has no token', env) if env['HTTP_AUTHORIZATION'].to_s.empty?
 
-          valid_token?(token)
+          refused(:warn, 'MCP Authorization header is not a usable token', env)
         end
 
         private
@@ -46,6 +55,11 @@ class Otto
           end
         end
 
+        def refused(level, message, env)
+          Otto.structured_log(level, message, Otto::LoggingHelpers.request_context(env))
+          false
+        end
+
         def extract_token(env)
           # Try Authorization header first (Bearer token)
           auth_header = env['HTTP_AUTHORIZATION']
@@ -56,27 +70,79 @@ class Otto
         end
       end
 
-      # Middleware for token authentication in MCP protocol
+      # Middleware that authenticates requests to the MCP endpoint.
+      #
+      # It serves both authenticators: {TokenAuth}, whose #authenticate
+      # answers true or false for a static token, and {BearerAuth}, whose
+      # #authenticate returns the verified caller as an
+      # {Otto::MCP::Auth::Context}. A Context is stored in
+      # +env['otto.mcp.auth']+ for the protocol handler and for tool and
+      # resource handlers. Any value already under that key is removed first,
+      # so an outer application cannot supply the caller.
+      #
+      # Once the authenticator has answered, or raised, the headers a token
+      # can be sent in are removed from env, so handlers, error handlers and
+      # request completion hooks do not see the token. An authenticator that
+      # needs to pass something on puts it in the Context it returns.
       class TokenMiddleware
-        def initialize(app, security_config = nil)
-          @app             = app
-          @security_config = security_config
+        AUTH_ENV_KEY = 'otto.mcp.auth'
+
+        # The env keys of the headers TokenAuth reads a token from. BearerAuth
+        # reads the first.
+        CREDENTIAL_ENV_KEYS = %w[HTTP_AUTHORIZATION HTTP_X_MCP_TOKEN].freeze
+
+        # The authenticator object that produced the context. The protocol
+        # handler uses a context only when this is its own authenticator, so
+        # a context cannot arrive from another application or from a request
+        # that did not pass through this middleware.
+        VOUCHER_ENV_KEY = 'otto.mcp.auth.voucher'
+
+        # @param app [#call]
+        # @param security_config [Otto::Security::Config, nil] whose mcp_auth
+        #   is the authenticator
+        # @param protocol_versions [Array<String>] the revisions the endpoint
+        #   serves, which decide the body of the 401
+        def initialize(app, security_config = nil, protocol_versions: MODERN_PROTOCOL_VERSIONS)
+          @app               = app
+          @security_config   = security_config
+          @protocol_versions = protocol_versions
         end
 
         def call(env)
           # Only apply to MCP endpoints
           return @app.call(env) unless mcp_endpoint?(env)
 
+          env.delete(AUTH_ENV_KEY)
+          env.delete(VOUCHER_ENV_KEY)
+
           # Fail closed: this middleware is only mounted when MCP auth was
           # requested, so a missing authenticator is a misconfiguration, not a
           # licence to serve the endpoint unauthenticated (issue #258).
-          auth = @security_config&.mcp_auth
-          return unauthorized_response if auth.nil? || !auth.authenticate(env)
+          auth             = @security_config&.mcp_auth
+          outcome, refusal = authenticate(auth, env)
+          return refusal if refusal
+
+          if outcome.is_a?(Otto::MCP::Auth::Context)
+            env[AUTH_ENV_KEY]    = outcome
+            env[VOUCHER_ENV_KEY] = auth
+          end
 
           @app.call(env)
         end
 
         private
+
+        # The refusal is built before the credential headers are removed,
+        # since its challenge says whether a token was presented.
+        #
+        # @return [Array] the outcome, and the 401 response when it is a
+        #   refusal
+        def authenticate(auth, env)
+          outcome = auth&.authenticate(env)
+          [outcome, (unauthorized_response(env, auth) unless outcome)]
+        ensure
+          CREDENTIAL_ENV_KEYS.each { |key| env.delete(key) }
+        end
 
         # Exact endpoint only, normalized as the router normalizes it. A prefix
         # match would answer 401 for sibling paths (/admin beside /a) that the
@@ -86,18 +152,15 @@ class Otto
           Otto::MCP.endpoint_path?(env['PATH_INFO'], endpoint)
         end
 
-        def unauthorized_response
-          body = JSON.generate({
-                                 jsonrpc: '2.0',
-            id: nil,
-            error: {
-              code: -32_000,
-              message: 'Unauthorized',
-              data: 'Valid token required',
-            },
-                               })
-
-          [401, { 'content-type' => 'application/json' }, [body]]
+        # The body has not been read, so the id is unknown. Both responses
+        # have the code Otto::MCP::UNAUTHORIZED, outside the JSON-RPC range,
+        # when they have a body. An endpoint with an authenticator adds the
+        # challenge that tells an OAuth client where the endpoint's metadata
+        # is and which scopes to request.
+        def unauthorized_response(env, auth)
+          error   = { code: Otto::MCP::UNAUTHORIZED, message: 'Unauthorized', data: 'Valid token required' }
+          headers = auth.respond_to?(:challenge) ? { 'www-authenticate' => auth.challenge(env) } : {}
+          ErrorResponse.before_id(env, @protocol_versions, 401, error, headers)
         end
       end
     end

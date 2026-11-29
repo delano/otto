@@ -58,15 +58,29 @@ end
 # cache around each example, so throttle counts never leak either.
 RSpec.shared_context 'with rack attack isolation' do
   around do |example|
+    # An example can load rack-attack itself, for example through
+    # Otto::Security::RateLimiting.ensure_available!. What it configures then
+    # is reset to a freshly loaded Rack::Attack's: no store, no throttles,
+    # no registered MCP endpoint.
     unless defined?(Rack::Attack)
-      example.run
+      begin
+        example.run
+      ensure
+        if defined?(Rack::Attack)
+          Rack::Attack.cache.store = nil
+          Rack::Attack.throttles.clear
+          Otto::MCP::RateLimiter.reset_endpoints!
+        end
+      end
       next
     end
 
     throttles = Rack::Attack.throttles.dup
     responder = Rack::Attack.throttled_responder
     store     = Rack::Attack.cache.store
-    endpoints = Otto::MCP::RateLimiter.registered_endpoints
+    endpoints = Otto::MCP::RateLimiter.registered_endpoints.to_h do |endpoint|
+      [endpoint, Otto::MCP::RateLimiter.registered_protocol_versions(endpoint)]
+    end
 
     clear_rack_attack_store = lambda do
       current = Rack::Attack.cache.store
@@ -84,7 +98,7 @@ RSpec.shared_context 'with rack attack isolation' do
       Rack::Attack.throttled_responder = responder
       Rack::Attack.cache.store         = store
       Otto::MCP::RateLimiter.reset_endpoints!
-      endpoints.each { |endpoint| Otto::MCP::RateLimiter.register_endpoint(endpoint) }
+      endpoints.each { |endpoint, versions| Otto::MCP::RateLimiter.register_endpoint(endpoint, protocol_versions: versions) }
     end
   end
 end

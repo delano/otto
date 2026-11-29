@@ -1,0 +1,103 @@
+Changed
+-------
+
+- ``register_mcp_tool`` closes an ``output_schema:`` whose root type is or
+  includes ``object`` and which states neither ``additionalProperties`` nor
+  ``unevaluatedProperties``, as it closes ``input_schema:``. A handler that
+  returns a member the root does not name fails the call instead of sending
+  the member to the client. In both schemas, a root that takes its members
+  through ``allOf``, ``anyOf``, ``oneOf``, ``$ref``, ``$dynamicRef``,
+  ``if``, ``then``, ``else`` or ``dependentSchemas`` gets
+  ``unevaluatedProperties: false``, and any other root
+  ``additionalProperties: false``. An input root of the first kind used to
+  get ``additionalProperties: false``, which refused every member it took
+  from those keywords. An input schema that states ``unevaluatedProperties``
+  at its root no longer has ``additionalProperties: false`` added, unless
+  its ``$schema`` names a dialect older than 2019-09, which ignores
+  ``unevaluatedProperties``. A root in such a dialect always gets
+  ``additionalProperties: false``.
+
+- A ``pattern`` in a declared tool's schemas is read as an ECMA-262 regular
+  expression, so ``^`` and ``$`` match only at the start and end of the
+  value. Read as a Ruby one, ``^op_[a-z0-9]+$`` admitted a value with a URL on
+  the line after a valid identifier.
+
+- ``register_mcp_tool`` raises ``ArgumentError`` for an ``output_schema:`` or
+  ``input_schema:`` that is not a Hash, such as ``false``. ``output_schema:
+  false`` was accepted and advertised, and no result was checked against it.
+  ``scopes:`` that is not a String, an Array or a Set, such as ``false``,
+  raises ``ArgumentError`` on a tool or a resource, where it was read as no
+  scopes.
+
+- ``annotations:`` on ``register_mcp_tool`` accepts only ``title`` (a String)
+  and ``readOnlyHint``, ``destructiveHint``, ``idempotentHint`` and
+  ``openWorldHint`` (each ``true`` or ``false``). Any other key or type, or a
+  Symbol and a String spelling of one key, raises ``ArgumentError``.
+
+Security
+--------
+
+- On a ``hosted: true`` MCP endpoint, ``register_mcp_tool`` raises
+  ``ArgumentError`` for an output schema with a place where a conforming
+  result could have members the schema does not describe: a subschema that
+  can match an object and states neither ``additionalProperties`` nor
+  ``unevaluatedProperties``, one that can match an array and states neither
+  ``items`` nor ``unevaluatedItems``, or ``true``. Members described under
+  ``if`` and ``contains`` are checked, since ``unevaluatedProperties`` and
+  ``unevaluatedItems`` count them as evaluated. A ``$ref`` other than ``#``,
+  ``#/$defs/<name>`` or ``#/definitions/<name>`` is refused, and so are
+  ``$anchor``, ``$dynamicAnchor``, ``$dynamicRef``, ``$recursiveRef``,
+  ``$recursiveAnchor`` and an ``$id`` below the root. The message names each
+  place by its JSON pointer. A stated ``true`` for one of the closing
+  keywords is accepted. A schema in a dialect other than JSON Schema 2020-12
+  is refused.
+
+- ``hosted: true`` refuses to boot without ``request_state_secret:``. Each
+  process of a hosted endpoint generated its own key, so a client's retry
+  of a call that asked for input failed whenever it reached another process.
+
+- ``hosted: true`` refuses to boot when ``resource_uri:`` or an
+  ``authorization_servers:`` entry is not an https URL or has a user name or
+  password in it. The error names the option or the entry's index and does
+  not print the URL. Endpoints that are not hosted accept http only for a
+  loopback host.
+
+- The error for a ``resource_uri:`` or ``authorization_servers:`` entry that
+  is not an absolute http or https URI without a fragment names the option,
+  or the entry by its index, and no longer prints the URL, which could
+  contain a password. It is raised without a cause, since the
+  ``URI::InvalidURIError`` it replaces quotes the URL.
+
+- The ``ArgumentError`` for a tool schema that json_schemer cannot use, and
+  ``Otto::MCP::InvalidRequestStateError``, are raised without a cause. The
+  json_schemer error quotes the reference it could not resolve, which could
+  be a URL with a password, and a JSON parse error would quote the decrypted
+  request state.
+
+- An MCP endpoint with ``authorization_servers:`` refuses, with ``401``, a
+  context whose ``issuer`` is missing or not in that list as an exact string,
+  and logs ``MCP token not issued by an authorization server of this
+  endpoint``. An authenticator that trusts more issuers than the endpoint
+  publishes could otherwise admit a token from one of the others.
+
+- Once the MCP endpoint has authenticated a request, whatever the outcome,
+  Otto removes ``HTTP_AUTHORIZATION`` and ``HTTP_X_MCP_TOKEN`` from env, for
+  an authenticator and for static tokens, so handlers, error handlers and
+  request completion hooks do not see the token.
+  ``Otto::MCP::AuthenticatorError`` no longer keeps the authenticator's
+  exception as its ``cause``, whose message could quote the token.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` describes closed output schemas, the annotation
+  keys, the hosted requirements added here, the issuer comparison and the
+  removal of token headers.
+
+AI Assistance
+-------------
+
+- The boot and registration checks were designed and implemented with AI
+  assistance, from a review of the MCP security gap analysis against the
+  specification text at commit ``bd5bc16`` of
+  modelcontextprotocol/modelcontextprotocol.

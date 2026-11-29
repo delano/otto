@@ -11,8 +11,6 @@ RSpec.describe Otto::MCP::Options do
                 auth_tokens: [],
           enable_validation: true,
        enable_rate_limiting: true,
-        requests_per_minute: 60,
-           tools_per_minute: 20,
       allow_unauthenticated: false,
     }
   end
@@ -70,8 +68,10 @@ RSpec.describe Otto::MCP::Options do
       end
     end
 
+    # The limits per IP address have no entry in the defaults: they depend
+    # on whether the endpoint counts callers, which Server#enable! learns.
     it 'declares exactly these canonical options' do
-      expect(described_class::OPTION_ALIASES.keys).to match_array(defaults.keys)
+      expect(described_class::OPTION_ALIASES.keys).to match_array(defaults.keys + %i[requests_per_minute tools_per_minute])
     end
 
     %i[endpoint validation rate_limiting].each do |generic|
@@ -110,8 +110,28 @@ RSpec.describe Otto::MCP::Options do
 
       it "raises when a String key and its Symbol twin disagree under the #{scope} scope" do
         expect { described_class.normalize({ 'auth_tokens' => ['a'], auth_tokens: ['b'] }, scope) }
-          .to raise_error(ArgumentError, /Conflicting MCP options for auth_tokens: .*"auth_tokens"=\["a"\].*:auth_tokens=\["b"\]/)
+          .to raise_error(ArgumentError, /Conflicting MCP options for auth_tokens: "auth_tokens"=\[REDACTED\], :auth_tokens=\[REDACTED\]/)
       end
+
+      # The message reaches boot logs and error trackers.
+      it "does not print the tokens of two disagreeing spellings under the #{scope} scope" do
+        conflicts = [{ auth_tokens: ['static-token-AAAA'], mcp_auth_tokens: ['static-token-BBBB'] },
+                     { 'mcp_auth_tokens' => 'static-token-AAAA', mcp_auth_tokens: 'static-token-BBBB' }]
+        conflicts.each do |opts|
+          expect { described_class.normalize(opts, scope) }.to raise_error(ArgumentError) { |error|
+            expect(error.message).to include('Conflicting MCP options', '[REDACTED]')
+            expect(error.message).not_to include('static-token-AAAA', 'static-token-BBBB')
+          }
+        end
+      end
+    end
+
+    it 'does not print two disagreeing authenticators' do
+      first  = Struct.new(:key).new('verifier-key-AAAA')
+      second = Struct.new(:key).new('verifier-key-BBBB')
+
+      expect { described_class.normalize(authenticator: first, mcp_authenticator: second) }
+        .to raise_error(ArgumentError) { |error| expect(error.message).not_to include('verifier-key') }
     end
 
     it 'applies every String-keyed option, not just auth_tokens' do
@@ -497,6 +517,44 @@ RSpec.describe Otto::MCP::Options do
     end
   end
 
+  describe 'http_endpoint' do
+    # Otto compiles a route path into a regular expression and escapes only
+    # some characters, and the MCP guards compare the path exactly, so a
+    # request for /acme/mcp reached an endpoint at /:tenant/mcp without a
+    # token, and a request for /mcp one at /mcp/?.
+    ['/:tenant/mcp', '/mcp/*', '/*', '/mcp/:id', '/a:b', '/mcp/?', '/v[12]/mcp', '/mc{1,2}p', '/a|/b',
+     '/mcp\\d', '/mcp^', '/mcp%3F', '/a//b', '//', '/mcp '].each do |pattern|
+      it "refuses #{pattern.inspect}, which is not a literal path" do
+        expect { norm(http_endpoint: pattern) }.to raise_error(ArgumentError, /http_endpoint must be a literal path/)
+        expect { described_class.normalize({ mcp_endpoint: pattern }, :constructor) }
+          .to raise_error(ArgumentError, /http_endpoint must be a literal path/)
+      end
+    end
+
+    it 'stops enable_mcp! for an endpoint the router would match as a pattern' do
+      expect { Otto.new.enable_mcp!(http_endpoint: '/mcp/?', auth_tokens: ['t']) }
+        .to raise_error(ArgumentError, /http_endpoint must be a literal path/)
+    end
+
+    ['/_mcp', '/api/v2/mcp', '/mcp.json', '/a-b_c/mcp', '/~user/mcp', '/', '/mcp/'].each do |literal|
+      it "accepts #{literal}" do
+        expect(norm(http_endpoint: literal)[:http_endpoint]).to eq(literal)
+      end
+    end
+
+    described_class::SCOPES.each do |scope|
+      it "returns a frozen copy of the caller's String under the #{scope} scope" do
+        path     = +'/api/mcp'
+        endpoint = described_class.normalize({ mcp_endpoint: path }, scope)[:http_endpoint]
+        path.replace('/elsewhere')
+
+        expect(endpoint).to eq('/api/mcp')
+        expect(endpoint).to be_frozen
+        expect(path).not_to be_frozen
+      end
+    end
+  end
+
   describe 'conflicting aliases' do
     it 'raises when two aliases disagree' do
       expect { norm(http_endpoint: '/a', mcp_endpoint: '/b') }
@@ -504,8 +562,13 @@ RSpec.describe Otto::MCP::Options do
     end
 
     it 'names both offending keys and values' do
+      expect { norm(requests_per_minute: 5, mcp_requests_per_minute: 6) }
+        .to raise_error(ArgumentError, /:requests_per_minute=5, :mcp_requests_per_minute=6/)
+    end
+
+    it 'names both offending keys of a token option without their values' do
       expect { norm(auth_tokens: ['a'], mcp_auth_tokens: ['b']) }
-        .to raise_error(ArgumentError, /auth_tokens=\["a"\].*mcp_auth_tokens=\["b"\]/)
+        .to raise_error(ArgumentError, /:auth_tokens=\[REDACTED\], :mcp_auth_tokens=\[REDACTED\]/)
     end
 
     it 'accepts two aliases that agree' do

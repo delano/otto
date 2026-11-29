@@ -20,7 +20,7 @@ RSpec.describe Otto::MCP::Server, '#register_resource' do
       'GET /r MCP keyword ResourceEnvApp.keyword',
     ]
     Otto.new(create_test_routes_file('mcp_resources.txt', routes),
-      mcp_enabled: true, mcp_allow_unauthenticated: true, mcp_rate_limiting: false)
+      mcp_enabled: true, mcp_protocol_versions: '2024-11-05', mcp_allow_unauthenticated: true, mcp_rate_limiting: false)
   end
 
   before do
@@ -33,6 +33,7 @@ RSpec.describe Otto::MCP::Server, '#register_resource' do
     end)
   end
 
+  # A 2024-11-05 request.
   def read(uri)
     body = JSON.generate(jsonrpc: '2.0', id: 1, method: 'resources/read', params: { uri: uri })
     env  = Rack::MockRequest.env_for('/_mcp', method: 'POST', input: body,

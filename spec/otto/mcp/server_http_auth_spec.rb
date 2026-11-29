@@ -14,11 +14,15 @@ RSpec.describe Otto::MCP::Server do
   # Rack::Attack throttles; restore them so other specs see their own limits.
   include_context 'with rack attack isolation'
 
-  # HTTP endpoint authentication, end to end.
+  # HTTP endpoint authentication, end to end, with 2024-11-05 requests to
+  # endpoints that serve that revision. Such a request refused before its
+  # body is read gets an empty body, since that revision has no error
+  # without an id.
   let(:token) { 'super-secret-token' }
 
-  def mcp_request(otto, endpoint: '/_mcp', method_name: 'tools/list', headers: {}, id: 1)
-    body = JSON.generate({ jsonrpc: '2.0', id: id, method: method_name, params: {} })
+  # @return [Array] status and parsed body, nil when the body is empty
+  def mcp_request(otto, endpoint: '/_mcp', method_name: 'tools/list', params: {}, headers: {}, id: 1)
+    body = JSON.generate({ jsonrpc: '2.0', id: id, method: method_name, params: params })
     env  = Rack::MockRequest.env_for(
       endpoint,
       method: 'POST',
@@ -28,18 +32,19 @@ RSpec.describe Otto::MCP::Server do
     headers.each { |k, v| env[k] = v }
 
     status, _resp_headers, resp_body = otto.call(env)
-    [status, JSON.parse(resp_body.to_a.join)]
+    text = resp_body.to_a.join
+    [status, text.empty? ? nil : JSON.parse(text)]
   end
 
   def constructor_otto(**opts)
-    otto = Otto.new(nil, { mcp_enabled: true }.merge(opts))
+    otto = Otto.new(nil, { mcp_enabled: true, mcp_protocol_versions: '2024-11-05' }.merge(opts))
     Otto.unfreeze_for_testing(otto)
     otto
   end
 
   def explicit_otto(**opts)
     otto = create_minimal_otto
-    otto.enable_mcp!(**opts)
+    otto.enable_mcp!(protocol_versions: '2024-11-05', **opts)
     otto
   end
 
@@ -58,18 +63,18 @@ RSpec.describe Otto::MCP::Server do
         expect(otto.middleware_stack).to include(Otto::MCP::Auth::TokenMiddleware)
       end
 
-      it 'rejects a request with no token' do
+      it 'rejects a request with no token with 401 and an empty body' do
         status, body = mcp_request(otto)
 
         expect(status).to eq(401)
-        expect(body.dig('error', 'message')).to eq('Unauthorized')
+        expect(body).to be_nil
       end
 
-      it 'rejects an invalid bearer token' do
+      it 'rejects an invalid bearer token with 401 and an empty body' do
         status, body = mcp_request(otto, headers: { 'HTTP_AUTHORIZATION' => 'Bearer wrong-token' })
 
         expect(status).to eq(401)
-        expect(body.dig('error', 'code')).to eq(-32_000)
+        expect(body).to be_nil
       end
 
       it 'rejects a malformed Authorization header' do
@@ -159,7 +164,7 @@ RSpec.describe Otto::MCP::Server do
   # nothing at all while the docs promised String keys work everywhere.
   describe 'String-keyed constructor options' do
     let(:otto) do
-      otto = Otto.new(nil, 'mcp_enabled' => true, 'auth_tokens' => [token])
+      otto = Otto.new(nil, 'mcp_enabled' => true, 'mcp_protocol_versions' => '2024-11-05', 'auth_tokens' => [token])
       Otto.unfreeze_for_testing(otto)
       otto
     end
@@ -232,6 +237,21 @@ RSpec.describe Otto::MCP::Server do
       expect(mcp_request(otto, endpoint: '/a').first).to eq(401)
     end
 
+    # The route keeps its own copy of the path. The guards used to compare
+    # the caller's String, so changing it before the first request left the
+    # route served with no token check.
+    { 'Otto.new' => %i[constructor_otto mcp_endpoint], 'enable_mcp!' => %i[explicit_otto http_endpoint] }.each do |entry_point, (builder, key)|
+      it "keeps guarding the endpoint when the caller changes its path String after #{entry_point}" do
+        path = +'/api/mcp'
+        otto = send(builder, key => path, auth_tokens: [token])
+        path.replace('/elsewhere')
+
+        expect(mcp_request(otto, endpoint: '/api/mcp').first).to eq(401)
+        expect(mcp_request(otto, endpoint: '/api/mcp', headers: { 'HTTP_AUTHORIZATION' => "Bearer #{token}" }).first).to eq(200)
+        expect(otto.call(Rack::MockRequest.env_for('/elsewhere', method: 'POST', input: '{}')).first).to eq(404)
+      end
+    end
+
     # A trailing slash on the endpoint used to register a literal key the
     # router (which strips it from PATH_INFO before lookup) could never match.
     it 'serves an endpoint configured with a trailing slash' do
@@ -239,6 +259,22 @@ RSpec.describe Otto::MCP::Server do
 
       expect(mcp_request(otto, endpoint: '/a').first).to eq(401)
       expect(mcp_request(otto, endpoint: '/a/', headers: { 'HTTP_AUTHORIZATION' => "Bearer #{token}" }).first).to eq(200)
+    end
+  end
+
+  it 'dispatches each mounted endpoint to its own tool registry' do
+    english = constructor_otto(auth_tokens: ['english-token'])
+    french  = explicit_otto(auth_tokens: ['french-token'])
+    schema  = { type: 'object' }
+    english.mcp_server.protocol.registry.register_tool('greet', 'Greeting', schema, ->(_args, _env) { 'Hello' })
+    french.mcp_server.protocol.registry.register_tool('greet', 'Greeting', schema, ->(_args, _env) { 'Bonjour' })
+    app = Rack::URLMap.new('/en' => english, '/fr' => french)
+
+    [['/en', 'english-token', 'Hello'], ['/fr', 'french-token', 'Bonjour']].each do |mount, credential, greeting|
+      status, body = mcp_request(app, endpoint: "#{mount}/_mcp", method_name: 'tools/call',
+                                 params: { name: 'greet' }, headers: { 'HTTP_AUTHORIZATION' => "Bearer #{credential}" })
+      expect(status).to eq(200)
+      expect(body.dig('result', 'content')).to eq([{ 'type' => 'text', 'text' => greeting }])
     end
   end
 

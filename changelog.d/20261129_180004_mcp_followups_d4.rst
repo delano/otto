@@ -27,6 +27,11 @@ Changed
   (``server/tools.mdx`` lines 231 to 233). Under ``2026-07-28`` such
   arguments are still a tool result, and no handler runs under either.
 
+- Under ``2024-11-05``, a request whose ``id`` is not a String or an Integer,
+  ``null`` included, gets ``400`` and ``-32600`` with a null ``id``, as the
+  ``2026-07-28`` handler already answers. A null ``id`` was accepted, and a
+  Boolean or a Float was returned as it was.
+
 Fixed
 -----
 
@@ -62,7 +67,7 @@ Documentation
 - ``docs/guides/mcp.md`` describes the request revision rule, the ids of the
   ``-32600``, the ``-32700`` and the ``405``, invalid arguments under each
   revision, the redacted callables and the json_schemer configuration.
-  ``docs/migrating/v2.14.0.md`` lists them as items 39 to 45 and corrects
+  ``docs/migrating/v2.14.0.md`` lists them as items 39 to 46 and corrects
   items 36 and 37.
 
 AI Assistance

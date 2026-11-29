@@ -183,9 +183,12 @@ class Otto
       private
 
       def handle_legacy_request(data, env)
+        # The id rule is the 2026-07-28 handler's: a String or an Integer.
+        # Any other id, null included, makes the request invalid and is not
+        # returned.
         unless valid_jsonrpc_request?(data)
-          id = data['id'] if data.is_a?(Hash)
-          return error_response(id, -32_600, 'Invalid Request', 'Missing jsonrpc, method, or id fields')
+          id = data['id'] if data.is_a?(Hash) && ErrorResponse.id?(data['id'])
+          return error_response(id, -32_600, 'Invalid Request', 'A request is a JSON object with jsonrpc, method and id')
         end
 
         # The method handlers read params as an object. Only an omitted
@@ -215,7 +218,7 @@ class Otto
         data.is_a?(Hash) &&
           data['jsonrpc'] == '2.0' &&
           data['method'].is_a?(String) &&
-          data.key?('id')
+          ErrorResponse.id?(data['id'])
       end
 
       def handle_initialize(data)

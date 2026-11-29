@@ -92,11 +92,25 @@ RSpec.describe Otto::MCP::Protocol, 'JSON-RPC request handling' do
       end
     end
 
-    it 'accepts an explicit null id and echoes it back' do
-      _status, _headers, body = call(rpc('initialize', id: nil))
+    # The id rule is the 2026-07-28 handler's: a String or an Integer.
+    { 'a null id' => nil, 'a Boolean id' => true, 'a Float id' => 1.5, 'an Array id' => [1], 'a Hash id' => { 'a' => 1 } }.each do |label, id|
+      it "rejects #{label} with -32600/400 and does not return it" do
+        status, _headers, body = call(rpc('initialize', id: id))
 
-      expect(body).to include('id' => nil)
-      expect(body).to have_key('result')
+        expect(status).to eq(400)
+        expect(body.dig('error', 'code')).to eq(-32_600)
+        expect(body).to include('id' => nil)
+        expect(body).not_to have_key('result')
+      end
+    end
+
+    { 'a String id' => 'abc', 'an Integer id' => 7 }.each do |label, id|
+      it "accepts #{label} and returns it" do
+        _status, _headers, body = call(rpc('initialize', id: id))
+
+        expect(body).to include('id' => id)
+        expect(body).to have_key('result')
+      end
     end
 
     it 'echoes the id on error responses' do

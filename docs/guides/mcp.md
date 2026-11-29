@@ -1356,6 +1356,7 @@ they have an empty body, so only their HTTP status applies there (see
 | Caller lacks a scope the tool or resource requires | `403`, `403` (`Forbidden`), and an `insufficient_scope` challenge |
 | `Origin` not allowed | `403`, `403` (`Forbidden`) |
 | Invalid JSON, a body that is not UTF-8 or has a number that is not finite, an invalid request envelope, HTTP method, or content type | `400`, `-32700` or `-32600` |
+| A request `id` that is not a String or an Integer, `null` included | `400`, `-32600`; the `id` is not returned |
 | Invalid method parameters | `400`, `-32602` |
 | Unknown tool | `400`, `-32602` |
 | `params` that is not an object, `null` included | `400`, `-32600` with `enable_validation`, otherwise `-32602` |

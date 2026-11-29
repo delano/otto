@@ -19,8 +19,9 @@ class Otto
 
     # Raised by {Otto::MCP::Registry#call_tool} when the requested tool name is
     # not registered. Distinct from a tool that exists but fails during
-    # execution: the former is a named-entity lookup failure (JSON-RPC -32002,
-    # HTTP 404), the latter an execution fault (-32603, HTTP 500).
+    # execution: the former is a named-entity lookup failure (JSON-RPC -32602,
+    # HTTP 400, under both revisions), the latter an execution fault (-32603,
+    # HTTP 500).
     class ToolNotFoundError < Otto::NotFoundError; end
 
     # Raised by a tool handler to report a failure the caller can act on.

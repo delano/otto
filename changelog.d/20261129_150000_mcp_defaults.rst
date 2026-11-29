@@ -15,6 +15,11 @@ Changed
   ``-32000``, from the range that revision ``2026-07-28`` keeps for legacy
   codes.
 
+- Under ``2024-11-05`` an unknown tool gets ``400`` and ``-32602``, where it
+  got ``404`` and ``-32002``, and an unknown resource gets ``-32002``, where
+  it got ``-32001``, still with ``404``. These are the codes that revision's
+  tools and resources pages give.
+
 Security
 --------
 

@@ -165,7 +165,7 @@ class Otto
         raise InsufficientScopeError, resource[:scopes] unless permitted?(resource[:scopes], caller_in(env))
 
         # A handler that blows up propagates: it is an execution fault
-        # (-32603/500), not a missing resource (-32001/404). Returning nil
+        # (-32603/500), not a missing resource (-32002/404). Returning nil
         # here previously made the two indistinguishable to the protocol,
         # which owns the logging (Protocol#handle_resources_read).
         handler = resource[:handler]

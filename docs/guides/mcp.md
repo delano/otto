@@ -602,9 +602,10 @@ What Otto does for a request under this revision:
   when any tool or resource requires a scope, since the list then depends on
   the caller. `resources/read` always returns `ttlMs: 0` and
   `cacheScope: "private"`.
-- **Errors.** An unknown tool or an unknown resource is `-32602`, where
-  `2024-11-05` uses `-32002` and `-32001`. A handler failure is `-32603` with
-  the `error_id` of the log entry in `data.error_id`.
+- **Errors.** An unknown tool or an unknown resource is `400` and `-32602`.
+  Under `2024-11-05` an unknown tool is the same, and an unknown resource is
+  `404` and `-32002`. A handler failure is `-32603` with the `error_id` of the
+  log entry in `data.error_id`.
 - **GET and DELETE** on the endpoint get `405`.
 - **Origin.** A request with an `Origin` header gets `403` unless the origin
   is listed in `allowed_origins:`. Every endpoint checks it, whichever
@@ -1144,6 +1145,7 @@ Responses that are the same under both revisions:
 | `Origin` not allowed | `403`, `403` (`Forbidden`) |
 | Invalid JSON, a body that is not UTF-8 or has a number that is not finite, an invalid request envelope, HTTP method, or content type | `400`, `-32700` or `-32600` |
 | Invalid method parameters | `400`, `-32602` |
+| Unknown tool | `400`, `-32602` |
 | `params` that is not an object | `400`, `-32600` with `enable_validation`, otherwise `-32602` |
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | Invalid arguments for a declared tool, or `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
@@ -1158,13 +1160,15 @@ Responses that differ:
 | Situation | `2024-11-05` | `2026-07-28` |
 | --- | --- | --- |
 | Unknown protocol method | `400`, `-32601` | `404`, `-32601` |
-| Unknown tool | `404`, `-32002` | `400`, `-32602` |
-| Unknown resource | `404`, `-32001` | `400`, `-32602` |
+| Unknown resource | `404`, `-32002` | `400`, `-32602` |
 | Header missing or different from the body | not checked | `400`, `-32020` |
 | Client lacks a capability the call needs | not applicable | `400`, `-32021` |
 | Protocol version not served | not checked | `400`, `-32022` |
 | `requestState` not issued for this caller and call | not applicable | `400`, `-32602` |
 | `GET` or `DELETE`, on an endpoint that serves the revision | `404` | `405` |
+
+The codes for an unknown tool and an unknown resource are the ones each
+revision gives in its `server/tools.mdx` and `server/resources.mdx` pages.
 
 The JSON-RPC codes `401`, `403`, `413` and `429` are Otto's own. They mirror the HTTP status
 and are outside the range JSON-RPC reserves, which is where the

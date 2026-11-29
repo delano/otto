@@ -25,6 +25,9 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
       'token-other-tenant' => { subject: 'cust_requester', client_id: 'client_a', tenant: 'org_2', scopes: 'handoff:write handoff:read' },
       'token-for-another-service' => { subject: 'cust_requester', client_id: 'client_a', scopes: 'handoff:write',
                                        audience: 'https://api.example.com' },
+      'token-from-another-issuer' => { subject: 'cust_requester', client_id: 'client_a', scopes: 'handoff:read',
+                                       issuer: 'https://other-auth.example.net' },
+      'token-no-issuer' => { subject: 'cust_requester', client_id: 'client_a', scopes: 'handoff:read', issuer: nil },
       # An authenticator that does not report the client the token was issued to.
       'token-no-client' => { subject: 'cust_requester', tenant: 'org_1', scopes: 'handoff:write handoff:read' },
       'token-blank-client' => { subject: 'cust_requester', client_id: ' ', tenant: 'org_1', scopes: 'handoff:write handoff:read' },
@@ -33,7 +36,7 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
   let(:authenticator) do
     known = tokens
     uri   = resource_uri
-    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, **attributes) }
+    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, issuer: 'https://auth.example.com', **attributes) }
   end
   let(:endpoint_options) do
     { protocol_versions: '2026-07-28', http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
@@ -121,6 +124,47 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
       expect(status).to eq(401)
       expect(headers['www-authenticate']).to include('error="invalid_token"')
       expect(log.string).to include('MCP token not issued for this endpoint')
+    end
+
+    # The authenticator may trust more issuers than the endpoint publishes in
+    # its metadata. A token from one of the others is refused.
+    it 'answers 401 to a token whose issuer is not one of its authorization servers, or that names none' do
+      %w[token-from-another-issuer token-no-issuer].each do |token|
+        status, headers, = call('tools/list', {}, token: token)
+
+        expect(status).to eq(401)
+        expect(headers['www-authenticate']).to include('error="invalid_token"')
+      end
+      expect(log.string).to include('MCP token not issued by an authorization server of this endpoint', 'https://other-auth.example.net')
+    end
+
+    it 'removes the token headers from env once the caller is authenticated' do
+      seen = []
+      otto.register_mcp_tool('env_probe', description: 'Probe.', input_schema: { type: 'object' }) do |_arguments, env|
+        seen << env.slice('HTTP_AUTHORIZATION', 'HTTP_X_MCP_TOKEN')
+        'ok'
+      end
+      outer = lambda do |env|
+        otto.call(env).tap { seen << env.slice('HTTP_AUTHORIZATION', 'HTTP_X_MCP_TOKEN') }
+      end
+
+      status, = modern_call(outer, 'tools/call', { 'name' => 'env_probe' }, token: 'token-reader',
+        headers: { 'HTTP_X_MCP_TOKEN' => 'token-reader' })
+
+      expect(status).to eq(200)
+      expect(seen).to eq([{}, {}])
+    end
+
+    it 'removes them when the authenticator raises, before Otto\'s error handling sees env' do
+      handled = []
+      app     = build_endpoint(authenticator: ->(_token, _env) { raise IOError, 'token store unreachable' })
+      app.register_error_handler(Otto::MCP::AuthenticatorError, status: 503, log_level: :info) do |_error, req|
+        handled << req.env.key?('HTTP_AUTHORIZATION')
+        { error: 'unavailable' }
+      end
+
+      expect(app.call(modern_env('tools/list', {}, token: 'token-requester')).first).to eq(503)
+      expect(handled).to eq([false])
     end
 
     it 'reads the token from the Authorization header only' do
@@ -419,7 +463,7 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
       other_resource = 'https://mcp.example.com/second'
       known          = tokens
       second         = build_endpoint(resource_uri: other_resource,
-        authenticator: ->(token, _env) { (found = known[token]) && Otto::MCP::Auth::Context.new(audience: other_resource, **found) })
+        authenticator: ->(token, _env) { (found = known[token]) && Otto::MCP::Auth::Context.new(audience: other_resource, issuer: 'https://auth.example.com', **found) })
       status, = modern_call(second, 'tools/call', retry_params(state), token: 'token-requester', id: 2)
       expect(status).to eq(400)
     end
@@ -509,7 +553,7 @@ RSpec.describe 'an MCP 2026-07-28 endpoint with an authenticator' do # rubocop:d
       create_minimal_otto.tap do |app|
         app.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', enable_rate_limiting: false, resource_uri: resource,
           authorization_servers: ['https://auth.example.com'],
-          authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, **found) })
+          authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, issuer: 'https://auth.example.com', **found) })
         app.register_mcp_tool('greet', description: 'Greet.', input_schema: { type: 'object' },
           output_schema: greeting_schema, scopes: %w[greet]) do |_arguments, env|
           { greeting: greeting, subject: env['otto.mcp.auth'].subject }

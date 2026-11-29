@@ -26,7 +26,7 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
   let(:authenticator) do
     known = tokens
     uri   = resource_uri
-    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, **attributes) }
+    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, issuer: 'https://auth.example.com', **attributes) }
   end
   let(:endpoint_options) do
     { http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
@@ -282,7 +282,7 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
       create_minimal_otto.tap do |app|
         app.enable_mcp!(http_endpoint: '/mcp', enable_rate_limiting: false, resource_uri: resource,
           authorization_servers: ['https://auth.example.com'],
-          authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, **found) })
+          authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, issuer: 'https://auth.example.com', **found) })
         app.register_mcp_tool('greet', description: 'Greet.', input_schema: { type: 'object' },
           output_schema: greeting_schema, scopes: %w[greet]) do |_arguments, env|
           { greeting: greeting, subject: env['otto.mcp.auth'].subject }

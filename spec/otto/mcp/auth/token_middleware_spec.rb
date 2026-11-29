@@ -76,6 +76,69 @@ RSpec.describe Otto::MCP::Auth::TokenMiddleware do
     end
   end
 
+  # Only what the authenticator returns reaches the handler. A token left in
+  # env would reach every handler, error handler and error report.
+  describe 'the token headers' do
+    let(:seen) { [] }
+    let(:app) do
+      lambda { |env|
+        seen << env.slice(*described_class::CREDENTIAL_ENV_KEYS)
+        [200, {}, ['OK']]
+      }
+    end
+
+    it 'are removed before a request with a static token reaches the app, from either header' do
+      security_config.mcp_auth = Otto::MCP::Auth::TokenAuth.new(['abc'])
+      middleware               = described_class.new(app, security_config)
+
+      [{ 'HTTP_AUTHORIZATION' => 'Bearer abc' }, { 'HTTP_X_MCP_TOKEN' => 'abc' },
+       { 'HTTP_AUTHORIZATION' => 'Bearer abc', 'HTTP_X_MCP_TOKEN' => 'other' }].each do |headers|
+        env = mcp_env(headers)
+
+        expect(middleware.call(env).first).to eq(200)
+        expect(env.keys & described_class::CREDENTIAL_ENV_KEYS).to be_empty
+      end
+      expect(seen).to eq([{}, {}, {}])
+    end
+
+    it 'are removed before a request with a verified bearer token reaches the app' do
+      context = Otto::MCP::Auth::Context.new(subject: 'cust_1')
+      security_config.mcp_auth = Otto::MCP::Auth::BearerAuth.new(->(_token, _env) { context })
+      env = mcp_env('HTTP_AUTHORIZATION' => 'Bearer good-token', 'HTTP_X_MCP_TOKEN' => 'good-token')
+
+      expect(described_class.new(app, security_config).call(env).first).to eq(200)
+      expect(seen).to eq([{}])
+      expect(env['otto.mcp.auth']).to be(context)
+    end
+
+    it 'are removed from a refused request after its challenge is built' do
+      security_config.mcp_auth = Otto::MCP::Auth::BearerAuth.new(->(_token, _env) {})
+      env = mcp_env('HTTP_AUTHORIZATION' => 'Bearer nope')
+
+      status, headers, = described_class.new(app, security_config).call(env)
+
+      expect(status).to eq(401)
+      expect(headers['www-authenticate']).to eq('Bearer error="invalid_token"')
+      expect(env).not_to have_key('HTTP_AUTHORIZATION')
+    end
+
+    it 'are removed when the authenticator raises' do
+      security_config.mcp_auth = Otto::MCP::Auth::BearerAuth.new(->(_token, _env) { raise IOError, 'down' })
+      env = mcp_env('HTTP_AUTHORIZATION' => 'Bearer good-token')
+
+      expect { described_class.new(app, security_config).call(env) }.to raise_error(Otto::MCP::AuthenticatorError)
+      expect(env).not_to have_key('HTTP_AUTHORIZATION')
+    end
+
+    it 'are left alone on a path that is not the endpoint' do
+      env = { 'PATH_INFO' => '/other', 'HTTP_AUTHORIZATION' => 'Bearer abc' }
+
+      described_class.new(app, security_config).call(env)
+
+      expect(seen).to eq([{ 'HTTP_AUTHORIZATION' => 'Bearer abc' }])
+    end
+  end
+
   describe 'Otto::Security::Config#mcp_auth= (the authenticator this middleware reads)' do
     subject(:config) { Otto::Security::Config.new }
 

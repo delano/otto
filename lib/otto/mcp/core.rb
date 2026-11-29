@@ -41,7 +41,8 @@ class Otto
       # @option options [String] :resource_uri Canonical URI of this endpoint;
       #   a token must have been issued for it. https when hosted.
       # @option options [Array<String>] :authorization_servers Issuers of the
-      #   tokens this endpoint accepts. https when hosted.
+      #   tokens this endpoint accepts; a token whose issuer is not one of
+      #   them is refused. https when hosted.
       # @option options [Array<String>] :scopes_supported Scopes named in the
       #   challenge to an unauthenticated request and in the metadata document
       # @option options [Array<String>] :allowed_origins Origins a browser

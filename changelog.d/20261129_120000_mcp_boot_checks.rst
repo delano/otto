@@ -35,11 +35,25 @@ Security
   password in it. The error names the option or the entry's index and does
   not print the URL. Endpoints that are not hosted still accept http.
 
+- An MCP endpoint with ``authorization_servers:`` refuses, with ``401``, a
+  context whose ``issuer`` is missing or not in that list as an exact string,
+  and logs ``MCP token not issued by an authorization server of this
+  endpoint``. An authenticator that trusts more issuers than the endpoint
+  publishes could otherwise admit a token from one of the others.
+
+- Once the MCP endpoint has authenticated a request, whatever the outcome,
+  Otto removes ``HTTP_AUTHORIZATION`` and ``HTTP_X_MCP_TOKEN`` from env, for
+  an authenticator and for static tokens, so handlers, error handlers and
+  request completion hooks do not see the token.
+  ``Otto::MCP::AuthenticatorError`` no longer keeps the authenticator's
+  exception as its ``cause``, whose message could quote the token.
+
 Documentation
 -------------
 
-- ``docs/guides/mcp.md`` describes closed output schemas and the annotation
-  keys.
+- ``docs/guides/mcp.md`` describes closed output schemas, the annotation
+  keys, the hosted requirements added here, the issuer comparison and the
+  removal of token headers.
 
 AI Assistance
 -------------

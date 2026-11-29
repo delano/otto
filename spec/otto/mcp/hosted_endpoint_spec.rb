@@ -19,7 +19,10 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
   let(:authenticator) do
     uri = resource_uri
     lambda do |token, _env|
-      Otto::MCP::Auth::Context.new(subject: 'cust_reader', client_id: 'client_a', scopes: 'handoff:read', audience: uri) if token == 'token-reader'
+      next unless token == 'token-reader'
+
+      Otto::MCP::Auth::Context.new(subject: 'cust_reader', client_id: 'client_a', scopes: 'handoff:read', audience: uri,
+        issuer: 'https://auth.example.com')
     end
   end
   let(:hosted_options) do

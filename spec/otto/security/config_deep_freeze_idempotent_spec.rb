@@ -104,7 +104,8 @@ RSpec.describe Otto::Security::Config, '#deep_freeze!' do
 
     let(:token) { 'frozen-config-token' }
 
-    # mcp_call sends a 2024-11-05 request, so the endpoint serves that revision.
+    # mcp_call sends a 2024-11-05 request, so the endpoint serves that
+    # revision. A refusal before the body is read then has an empty body.
     def build_frozen_otto(**mcp_options)
       otto = Otto.new(nil, { mcp_enabled: true, mcp_http: true, mcp_protocol_versions: '2024-11-05',
                              mcp_validation: false }.merge(mcp_options))
@@ -123,7 +124,8 @@ RSpec.describe Otto::Security::Config, '#deep_freeze!' do
       headers.each { |key, value| env[key] = value }
 
       status, _headers, response_body = otto.call(env)
-      [status, JSON.parse(response_body.to_a.join)]
+      text = response_body.to_a.join
+      [status, text.empty? ? nil : JSON.parse(text)]
     end
 
     def require_rate_limiting!
@@ -153,8 +155,7 @@ RSpec.describe Otto::Security::Config, '#deep_freeze!' do
       it 'still rejects a request without a token' do
         status, body = mcp_call(otto, id: 3)
 
-        expect(status).to eq(401)
-        expect(body.dig('error', 'message')).to eq('Unauthorized')
+        expect([status, body]).to eq([401, nil])
       end
     end
 

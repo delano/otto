@@ -5,6 +5,7 @@
 require 'json'
 
 require_relative 'endpoint'
+require_relative 'error_response'
 require_relative 'errors'
 require_relative 'json_body'
 
@@ -30,13 +31,13 @@ class Otto
       # @param app [#call]
       # @param endpoint [String] the MCP endpoint path
       # @param max_bytes [Integer]
-      # @param omit_null_id [Boolean] true when the endpoint serves no
-      #   revision with a null id
-      def initialize(app, endpoint, max_bytes, omit_null_id: false)
-        @app          = app
-        @endpoint     = endpoint
-        @max_bytes    = max_bytes
-        @omit_null_id = omit_null_id
+      # @param protocol_versions [Array<String>] the revisions the endpoint
+      #   serves, which decide the body of the 413
+      def initialize(app, endpoint, max_bytes, protocol_versions: MODERN_PROTOCOL_VERSIONS)
+        @app               = app
+        @endpoint          = endpoint
+        @max_bytes         = max_bytes
+        @protocol_versions = protocol_versions
       end
 
       def call(env)
@@ -51,16 +52,13 @@ class Otto
 
       private
 
-      # The body was not parsed, so there is no id to return. An endpoint
-      # that serves no revision with a null id leaves the member out, as the
-      # static-token 401 does.
+      # The body was not parsed, so there is no id to return.
       def too_large(env)
         Otto.structured_log(:warn, 'MCP request body too large',
           Otto::LoggingHelpers.request_context(env).merge(max_body_bytes: @max_bytes))
 
         error = { code: CONTENT_TOO_LARGE, message: 'Content Too Large', data: "Request body exceeds #{@max_bytes} bytes" }
-        body  = @omit_null_id ? { jsonrpc: '2.0', error: error } : { jsonrpc: '2.0', id: nil, error: error }
-        [413, { 'content-type' => 'application/json' }, [JSON.generate(body)]]
+        ErrorResponse.before_id(env, @protocol_versions, 413, error)
       end
     end
   end

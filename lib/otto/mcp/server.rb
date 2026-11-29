@@ -179,7 +179,7 @@ class Otto
 
         @otto_instance.configure_rate_limiting(
           mcp_http_endpoint: @http_endpoint,
-          mcp_omit_null_id: !@protocol.settings.legacy?,
+          mcp_protocol_versions: @protocol.settings.protocol_versions,
           mcp_max_body_bytes: @max_body_bytes || nil,
           mcp_requests_per_minute: options[:requests_per_minute],
           tool_calls_per_minute: options[:tools_per_minute]
@@ -231,6 +231,7 @@ class Otto
         if @enable_validation
           middleware.add_with_position(
             Otto::MCP::SchemaValidationMiddleware,
+            protocol_versions: @protocol.settings.protocol_versions,
             position: :innermost
           )
           Otto.logger.debug '[MCP] Schema validation enabled (executes last)' if Otto.debug
@@ -251,7 +252,8 @@ class Otto
           # MiddlewareStack#middleware_needs_config?, so #wrap would build it
           # with a nil config and — now that the middleware fails closed —
           # reject every request, valid token included.
-          @otto_instance.use Otto::MCP::Auth::TokenMiddleware, @otto_instance.security_config
+          @otto_instance.use Otto::MCP::Auth::TokenMiddleware, @otto_instance.security_config,
+            protocol_versions: @protocol.settings.protocol_versions
           Otto.logger.debug '[MCP] Token authentication enabled (executes after rate limiting)' if Otto.debug
         end
 
@@ -259,13 +261,13 @@ class Otto
         # caller makes the endpoint read more than max_body_bytes.
         if @max_body_bytes
           middleware.add_with_position(Otto::MCP::BodyLimit, @http_endpoint, @max_body_bytes,
-            omit_null_id: !@protocol.settings.legacy?, position: :outermost)
+            protocol_versions: @protocol.settings.protocol_versions, position: :outermost)
           Otto.logger.debug '[MCP] Body limit enabled (executes before authentication)' if Otto.debug
         end
 
         # Pinned outside the body limit: the Origin check.
         middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins,
-          omit_null_id: !@protocol.settings.legacy?, position: :outermost)
+          protocol_versions: @protocol.settings.protocol_versions, position: :outermost)
         Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
 
         # Outside authentication: rate limiting.
@@ -297,14 +299,10 @@ class Otto
         # Ensure env carries endpoint for middlewares. Close over a local copy:
         # the proc must keep announcing the endpoint it was registered for even
         # if the ivar is ever reassigned.
-        # An endpoint that serves no revision with a nullable id also tells
-        # the validation middleware, which answers before the protocol does.
-        endpoint     = @http_endpoint
-        omit_null_id = !@protocol.settings.legacy?
+        endpoint = @http_endpoint
         @otto_instance.use proc { |app|
           lambda { |env|
             env['otto.mcp_http_endpoint'] = endpoint
-            env['otto.mcp.omit_null_id']  = true if omit_null_id
             app.call(env)
           }
         }

@@ -16,10 +16,10 @@ RSpec.describe Otto::MCP::SchemaValidationMiddleware do
     skip e.message
   end
 
-  def post(path, endpoint:, body: invalid_body)
+  def post(path, endpoint:, body: invalid_body, protocol_versions: %w[2024-11-05])
     env = Rack::MockRequest.env_for(path, method: 'POST', input: body, 'CONTENT_TYPE' => 'application/json')
     env['otto.mcp_http_endpoint'] = endpoint
-    described_class.new(app).call(env)
+    described_class.new(app, protocol_versions: protocol_versions).call(env)
   end
 
   it 'rejects an invalid request on the endpoint' do
@@ -38,6 +38,46 @@ RSpec.describe Otto::MCP::SchemaValidationMiddleware do
 
       expect(status).to eq(400)
       expect(JSON.parse(body.join)).to include('id' => nil, 'error' => include('code' => -32_600))
+    end
+  end
+
+  # The error returns only a String or an Integer id, as the 2026-07-28
+  # dispatcher does. Any other id is unknown, and an unknown id is null on an
+  # endpoint that serves 2024-11-05 and left out on one that does not.
+  describe 'the id of the error, end to end' do
+    def validation_error(versions, id)
+      otto = create_minimal_otto
+      otto.enable_mcp!(http_endpoint: '/mcp', protocol_versions: versions, allow_unauthenticated: true,
+        enable_rate_limiting: false, enable_validation: true)
+      # An extra member fails the envelope schema, which has
+      # additionalProperties: false.
+      body = JSON.generate({ jsonrpc: '2.0', id: id, method: 'tools/list', params: {}, extra: 1 })
+      env  = Rack::MockRequest.env_for('/mcp', method: 'POST', input: body, 'CONTENT_TYPE' => 'application/json')
+      env['HTTP_MCP_PROTOCOL_VERSION'] = versions.first
+      env['HTTP_MCP_METHOD']           = 'tools/list'
+      status, _headers, response = otto.call(env)
+
+      expect(status).to eq(400)
+      JSON.parse(response.to_a.join)
+    end
+
+    unknown = { 'a Boolean' => true, 'false' => false, 'a Float' => 1.5, 'an Array' => [1], 'a Hash' => { 'a' => 1 }, 'null' => nil }
+
+    unknown.each do |label, id|
+      it "leaves out #{label} id under 2026-07-28" do
+        expect(validation_error(%w[2026-07-28], id)).not_to have_key('id')
+      end
+
+      it "answers #{label} id with a null id under 2024-11-05" do
+        expect(validation_error(%w[2024-11-05], id)).to include('id' => nil, 'error' => include('code' => -32_600))
+      end
+    end
+
+    it 'returns a String or an Integer id under either revision' do
+      [%w[2026-07-28], %w[2024-11-05]].each do |versions|
+        expect(validation_error(versions, 'req-1')).to include('id' => 'req-1')
+        expect(validation_error(versions, 7)).to include('id' => 7)
+      end
     end
   end
 

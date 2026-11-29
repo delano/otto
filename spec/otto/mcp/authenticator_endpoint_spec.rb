@@ -89,12 +89,15 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
   end
 
   describe 'authentication' do
-    it 'answers 401 with where to find the authorization servers when there is no token' do
+    # The body has not been read, so the id is unknown, and a 2024-11-05
+    # error has one. The refusal is the status and the challenge.
+    it 'answers 401 with where to find the authorization servers when there is no token, with an empty body' do
       status, headers, body = call('tools/list', {}, token: nil)
 
       expect(status).to eq(401)
       expect(headers['www-authenticate']).to eq(%(Bearer scope="handoff:read", resource_metadata="#{metadata_url}"))
-      expect(body).to eq('jsonrpc' => '2.0', 'error' => { 'code' => 401, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
+      expect(headers).not_to have_key('content-type')
+      expect(body).to be_nil
     end
 
     it 'answers 401 invalid_token to a token the authenticator does not know' do
@@ -354,13 +357,13 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
       end
     end
 
-    it 'answer 401 with the code 401, a null id and no challenge header' do
+    it 'answer 401 with an empty body and no challenge header' do
       status, headers, body = call('tools/list', {}, app: static, token: nil)
 
       expect(status).to eq(401)
       expect(headers).not_to have_key('www-authenticate')
-      expect(body).to eq('jsonrpc' => '2.0', 'id' => nil,
-        'error' => { 'code' => 401, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
+      expect(headers).not_to have_key('content-type')
+      expect(body).to be_nil
     end
 
     it 'name no caller, so a tool cannot require scopes on such an endpoint' do

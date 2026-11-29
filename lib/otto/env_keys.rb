@@ -365,13 +365,5 @@ class Otto
     # Used by: Otto::MCP::Protocol, which discards an MCP_AUTH that its own
     #   authenticator did not produce
     MCP_AUTH_VOUCHER = 'otto.mcp.auth.voucher'
-
-    # Set to true on a request to an endpoint that serves no MCP revision
-    # with a null id
-    # Type: true (absent otherwise)
-    # Set by: Otto::MCP::Server#enable!
-    # Used by: SchemaValidationMiddleware, to leave id out of an error for a
-    #   request whose id it could not read
-    MCP_OMIT_NULL_ID = 'otto.mcp.omit_null_id'
   end
 end

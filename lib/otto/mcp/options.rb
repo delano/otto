@@ -185,11 +185,17 @@ class Otto
       end
       private_class_method :symbolize_keys
 
+      # Options whose values are not printed in an error message, which can
+      # reach a boot log or an error tracker.
+      # @api private
+      SECRET_SPELLINGS = OPTION_ALIASES.fetch(:auth_tokens)
+
       # @api private
       def self.raise_conflict!(key, spellings)
-        raise ArgumentError,
-              "Conflicting MCP options for #{key}: " \
-              "#{spellings.map { |spelling, value| "#{spelling.inspect}=#{value.inspect}" }.join(', ')}"
+        secret = SECRET_SPELLINGS.include?(key)
+        shown  = spellings.map { |spelling, value| "#{spelling.inspect}=#{secret ? '[REDACTED]' : value.inspect}" }
+
+        raise ArgumentError, "Conflicting MCP options for #{key}: #{shown.join(', ')}"
       end
       private_class_method :raise_conflict!
 

@@ -110,7 +110,19 @@ RSpec.describe Otto::MCP::Options do
 
       it "raises when a String key and its Symbol twin disagree under the #{scope} scope" do
         expect { described_class.normalize({ 'auth_tokens' => ['a'], auth_tokens: ['b'] }, scope) }
-          .to raise_error(ArgumentError, /Conflicting MCP options for auth_tokens: .*"auth_tokens"=\["a"\].*:auth_tokens=\["b"\]/)
+          .to raise_error(ArgumentError, /Conflicting MCP options for auth_tokens: "auth_tokens"=\[REDACTED\], :auth_tokens=\[REDACTED\]/)
+      end
+
+      # The message reaches boot logs and error trackers.
+      it "does not print the tokens of two disagreeing spellings under the #{scope} scope" do
+        conflicts = [{ auth_tokens: ['static-token-AAAA'], mcp_auth_tokens: ['static-token-BBBB'] },
+                     { 'mcp_auth_tokens' => 'static-token-AAAA', mcp_auth_tokens: 'static-token-BBBB' }]
+        conflicts.each do |opts|
+          expect { described_class.normalize(opts, scope) }.to raise_error(ArgumentError) { |error|
+            expect(error.message).to include('Conflicting MCP options', '[REDACTED]')
+            expect(error.message).not_to include('static-token-AAAA', 'static-token-BBBB')
+          }
+        end
       end
     end
 
@@ -530,8 +542,13 @@ RSpec.describe Otto::MCP::Options do
     end
 
     it 'names both offending keys and values' do
+      expect { norm(requests_per_minute: 5, mcp_requests_per_minute: 6) }
+        .to raise_error(ArgumentError, /:requests_per_minute=5, :mcp_requests_per_minute=6/)
+    end
+
+    it 'names both offending keys of a token option without their values' do
       expect { norm(auth_tokens: ['a'], mcp_auth_tokens: ['b']) }
-        .to raise_error(ArgumentError, /auth_tokens=\["a"\].*mcp_auth_tokens=\["b"\]/)
+        .to raise_error(ArgumentError, /:auth_tokens=\[REDACTED\], :mcp_auth_tokens=\[REDACTED\]/)
     end
 
     it 'accepts two aliases that agree' do

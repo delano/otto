@@ -7,30 +7,49 @@ Added
   ``tool_calls_per_minute`` (default ``20``), and optionally
   ``tenant_requests_per_minute`` and ``tenant_tool_calls_per_minute``. A
   request over a limit gets ``429`` with ``Retry-After`` and the JSON-RPC code
-  ``429`` (``Otto::MCP::TOO_MANY_REQUESTS``). The count is kept by
+  ``429`` (``Otto::MCP::TOO_MANY_REQUESTS``). A caller is the issuer, subject
+  and tenant of its context: the client ID is left out, since a client can
+  choose its own. The request limits are charged after authentication and
+  before the body is read, parsed or validated; the tool call limits once
+  the body names ``tools/call``. The count is kept by
   ``rate_limit_counter:``, an object that responds to
-  ``call(key, period_seconds)`` and returns the new count, or by
-  ``Rack::Attack.cache`` when it has a store. Keys end with a SHA-256 digest
-  of the caller or tenant. Outside the hosted profile an endpoint with no
-  counter logs a warning at boot and does not limit callers;
-  ``caller_rate_limits: false`` turns the limits off.
+  ``call(key, period_seconds)`` and returns the new count, or by the
+  ``increment`` of ``Rack::Attack.cache.store`` when it has a store. Keys end
+  with an HMAC of the caller or tenant under a key derived from
+  ``request_state_secret:``, or with a plain SHA-256 without it. Outside the
+  hosted profile an endpoint with no counter logs a warning at boot and does
+  not limit callers; ``caller_rate_limits: false`` turns the limits off.
+
+- A counter that raises, or returns anything but an Integer, refuses the
+  request with ``503``, ``Retry-After`` and the JSON-RPC code ``503``
+  (``Otto::MCP::SERVICE_UNAVAILABLE``), and Otto logs the exception class.
+  The default counter does not call ``Rack::Attack.cache.count``, which
+  counts ``1`` when the store's ``increment`` answers ``nil``, as
+  rack-attack's Redis and Dalli proxies do when the store cannot be reached.
 
 - ``max_body_bytes:`` (default ``1048576``) is the largest request body the
   MCP endpoint reads. A longer body gets ``413`` and the JSON-RPC code ``413``
   (``Otto::MCP::CONTENT_TOO_LARGE``) before authentication, whether or not
-  the request has a ``Content-Length``. ``false`` turns the limit off.
+  the request has a ``Content-Length``. ``false`` turns the limit off. The
+  body limit and the Origin check run before any middleware the application
+  adds, whenever it adds it. The body is read once and replaced in
+  ``rack.input`` by a rewindable buffer, so nothing after it depends on the
+  input being able to rewind.
 
 - Otto logs one ``MCP call`` line at ``info`` level for each ``tools/call``
   and ``resources/read``, with the tool or resource, an outcome, the
-  duration in microseconds and the verified caller. It never contains
+  duration in microseconds and the verified caller's subject, client ID,
+  tenant and issuer. A tool name or resource URI that the endpoint did not
+  register is written as ``[unregistered]``. The line never contains
   arguments, results, ``requestState``, input request URLs or messages, or
-  the token. ``audit:`` takes an object that responds to ``call(entry)`` and
-  is given the same entry as a frozen Hash; when it raises, the response is
-  unchanged and only the exception class is logged.
+  the token itself. ``audit:`` takes an object that responds to
+  ``call(entry)`` and is given the same entry as a frozen Hash; when it
+  raises, the response is unchanged and only the exception class is logged.
 
 - ``input_request_origins:`` lists the origins an input request URL may point
-  to. A URL outside the list fails the call with ``500`` and the log code
-  ``input_request_url_refused``.
+  to: ``http://`` or ``https://``, a DNS name or an IP address, and an
+  optional port. A URL outside the list fails the call with ``500`` and the
+  log code ``input_request_url_refused``.
 
 Changed
 -------

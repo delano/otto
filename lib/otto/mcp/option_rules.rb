@@ -2,6 +2,7 @@
 #
 # frozen_string_literal: true
 
+require 'ipaddr'
 require 'uri'
 
 require_relative 'call'
@@ -233,14 +234,49 @@ class Otto
       end
       private_class_method :origins
 
-      # The same format as allowed_origins, compared as the origin of a URL:
-      # a default port is left out. An empty Array refuses every input request.
+      # An input request origin: http or https, a host, an optional port,
+      # and nothing else. No user name or password, path, query, fragment or
+      # wildcard.
+      INPUT_REQUEST_ORIGIN = %r{\Ahttps?://(?<host>\[[0-9A-Fa-f:.]+\]|[^/?#@:\[\]\s]+)(?::(?<port>\d{1,5}))?\z}i
+
+      # A DNS name of letters, digits and hyphens, with no trailing dot. An
+      # internationalized name is written in its xn-- form.
+      DNS_NAME = /\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z/i
+
+      # Compared as the origin of a URL: in lower case, with a default port
+      # left out. An empty Array refuses every input request. The message
+      # names a refused entry by its index, since it could contain a password.
       def self.input_request_origins(value)
-        origins(value, :input_request_origins).map { |entry| InputRequired.origin(entry).freeze }.uniq.freeze
-      rescue URI::InvalidURIError
-        raise ArgumentError, "MCP input_request_origins entries are scheme://host[:port] with nothing after, got #{value.inspect}"
+        entries = value.is_a?(String) ? [value] : value
+        raise ArgumentError, "MCP input_request_origins must be a String or an Array of Strings, got #{value.class}" unless entries.is_a?(Array)
+
+        entries.each_with_index.map do |entry, index|
+          unless input_request_origin?(entry)
+            raise ArgumentError,
+                  "MCP input_request_origins[#{index}] must be http:// or https:// with a DNS name or an IP address, " \
+                  'an optional port, and nothing after'
+          end
+
+          InputRequired.origin(entry).freeze
+        end.uniq.freeze
       end
       private_class_method :input_request_origins
+
+      def self.input_request_origin?(entry)
+        parts = entry.is_a?(String) ? entry.match(INPUT_REQUEST_ORIGIN) : nil
+        return false if parts.nil? || (parts[:port] && !parts[:port].to_i.between?(1, 65_535))
+
+        host = parts[:host]
+        host.start_with?('[') ? ip_address?(host[1..-2], :ipv6?) : host.match?(DNS_NAME) || ip_address?(host, :ipv4?)
+      end
+      private_class_method :input_request_origin?
+
+      def self.ip_address?(text, family)
+        IPAddr.new(text).public_send(family)
+      rescue IPAddr::InvalidAddressError
+        false
+      end
+      private_class_method :ip_address?
 
       # A Hash of the limits in Otto::MCP::CallerLimiter::RULES, each a
       # positive Integer, merged over the defaults; or false.

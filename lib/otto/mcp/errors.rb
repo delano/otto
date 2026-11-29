@@ -14,10 +14,11 @@ class Otto
     #
     # A static-token endpoint's 401 and the IP rate limiter's 429 predate these
     # and keep -32000.
-    UNAUTHORIZED      = 401
-    FORBIDDEN         = 403
-    CONTENT_TOO_LARGE = 413
-    TOO_MANY_REQUESTS = 429
+    UNAUTHORIZED        = 401
+    FORBIDDEN           = 403
+    CONTENT_TOO_LARGE   = 413
+    TOO_MANY_REQUESTS   = 429
+    SERVICE_UNAVAILABLE = 503
 
     # Raised by {Otto::MCP::Registry#call_tool} when the requested tool name is
     # not registered. Distinct from a tool that exists but fails during

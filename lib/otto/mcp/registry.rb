@@ -71,6 +71,12 @@ class Otto
         @resources.key?(uri)
       end
 
+      # @param name [String]
+      # @return [Boolean] true when a tool is registered under that name
+      def tool?(name)
+        @tools.key?(name)
+      end
+
       # @param scopes [Array<String>, nil] scopes a caller must have to list
       #   and read this resource; must be given on a hosted endpoint
       # @raise [ArgumentError] if the URI is registered with scopes, which a

@@ -15,7 +15,8 @@ RSpec.describe Otto::MCP::BodyLimit do
 
   # An input that hands out at most +chunk+ bytes per read, as a server
   # streaming a chunked body can. It records how many bytes were read in
-  # all, and the furthest any reader got.
+  # all, and the furthest any reader got. It has only what Rack 3 requires
+  # of an input (gets, each and read), so it cannot rewind.
   let(:streamed_input) do
     Class.new do
       attr_reader :bytes_read, :furthest
@@ -34,7 +35,8 @@ RSpec.describe Otto::MCP::BodyLimit do
         data
       end
 
-      def rewind = @io.rewind
+      def gets(...) = @io.gets(...)
+      def each(...) = @io.each(...)
     end
   end
 
@@ -108,10 +110,11 @@ RSpec.describe Otto::MCP::BodyLimit do
     let(:app) { build_endpoint(max_body_bytes: 2000) }
 
     it 'is read one byte past the limit and no further, then answered 413' do
-      env = chunked(padded_env(50_000, token: nil), chunk: 700)
+      env   = chunked(padded_env(50_000, token: nil), chunk: 700)
+      input = env['rack.input']
 
       expect(app.call(env).first).to eq(413)
-      expect(env['rack.input'].bytes_read).to eq(2001)
+      expect(input.bytes_read).to eq(2001)
     end
 
     it 'reaches the protocol handler whole when it fits, however it arrives' do
@@ -160,6 +163,33 @@ RSpec.describe Otto::MCP::BodyLimit do
     expect(app.middleware.validate_mcp_middleware_order).to be_empty
   end
 
+  # Request validation added after MCP wraps the MCP middleware, and reads
+  # a multipart body to the end. The body limit still runs first.
+  describe 'with middleware the application adds after enabling MCP' do
+    let(:app) do
+      build_endpoint(max_body_bytes: 2000, allowed_origins: []).tap(&:enable_request_validation!)
+    end
+
+    it 'still runs before it' do
+      order = app.middleware.execution_order
+
+      expect(order.index(Otto::MCP::OriginGuard)).to be < order.index(described_class)
+      expect(order.index(described_class)).to be < order.index(Otto::Security::Middleware::ValidationMiddleware)
+    end
+
+    it 'reads no more than one byte past the limit of a multipart body sent without a token' do
+      boundary = 'XyZ'
+      body     = "--#{boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.bin\"\r\n" \
+                 "Content-Type: application/octet-stream\r\n\r\n#{'a' * 3_000_000}\r\n--#{boundary}--\r\n"
+      env      = Rack::MockRequest.env_for('/mcp', method: 'POST', 'CONTENT_TYPE' => "multipart/form-data; boundary=#{boundary}")
+      env.delete('CONTENT_LENGTH')
+      input = env['rack.input'] = streamed_input.new(body, 65_536)
+
+      expect(app.call(env).first).to eq(413)
+      expect(input.bytes_read).to eq(2001)
+    end
+  end
+
   describe 'max_body_bytes' do
     it 'must be a positive Integer or false' do
       [0, -1, 1.5, '1000', true].each do |invalid|
@@ -200,11 +230,38 @@ RSpec.describe Otto::MCP::BodyLimit do
       expect(Rack::Attack.cache.store.instance_variable_get(:@data).keys.grep(/mcp_tool_calls/)).to be_empty
     end
 
-    it 'reads a chunked body no further than one byte past the limit' do
-      env = chunked(oversized_tool_call, chunk: 300)
+    it 'reads a chunked body once, no further than one byte past the limit' do
+      env   = chunked(oversized_tool_call, chunk: 300)
+      input = env['rack.input']
 
       expect(app.call(env).first).to eq(413)
-      expect(env['rack.input'].furthest).to eq(2001)
+      expect(input.bytes_read).to eq(2001)
+    end
+
+    # Rack 3 does not require an input to rewind. The throttle reads the
+    # body and leaves a buffer for everything after it.
+    it 'serves a request whose input cannot rewind, and counts it as a tool call' do
+      call = lambda do
+        env = chunked(modern_env('tools/call', { 'name' => 'x', 'arguments' => {} }, token: token,
+                                                                                    headers: { 'REMOTE_ADDR' => '203.0.113.9' }), chunk: 50)
+        expect(env['rack.input']).not_to respond_to(:rewind)
+        app.call(env)
+      end
+
+      status, _headers, body = call.call
+      expect(status).to eq(400) # an unknown tool, refused after the whole body was read and parsed
+      expect(JSON.parse(body.to_a.join).dig('error', 'message')).to eq('Unknown tool: x')
+      expect(call.call.first).to eq(429)
+    end
+
+    it 'leaves a body over the limit refused further in, though the throttle found it first' do
+      env = chunked(oversized_tool_call, chunk: 300)
+      env['CONTENT_TYPE'] = 'application/json'
+
+      status, = app.call(env)
+
+      expect(status).to eq(413)
+      expect(env[Otto::MCP::JSONBody::BUFFER_KEY]).to be_nil
     end
 
     it 'still counts a tool call that fits' do

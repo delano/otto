@@ -63,13 +63,15 @@ class Otto
       #   with an authenticator; false turns them off, which hosted refuses)
       # @option options [#call] :rate_limit_counter takes (key, period_seconds),
       #   increments that key's count for the current period in one operation
-      #   and returns the new count (default: Rack::Attack.cache.count when its
-      #   cache has a store)
+      #   and returns the new count; one that raises or returns anything but
+      #   an Integer refuses the request with 503 (default: the increment of
+      #   Rack::Attack.cache.store when it has one)
       # @option options [Integer, false] :max_body_bytes Largest request body
       #   the endpoint reads; a longer one gets 413 (default: 1048576; false
       #   turns the limit off, which hosted refuses)
       # @option options [#call] :audit takes the frozen Hash of each
-      #   tools/call and resources/read audit line
+      #   tools/call and resources/read audit line, with [unregistered] in
+      #   place of a tool name or resource URI the endpoint did not register
       # @option options [Array<String>] :input_request_origins Origins an
       #   input request URL may point to; required on a hosted endpoint that
       #   sends input requests

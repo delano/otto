@@ -154,8 +154,8 @@ class Otto
           when 'server/discover' then discover
           when 'tools/list' then list(params) { { tools: @registry.list_tools(@protocol.caller_in(env)) } }
           when 'resources/list' then list(params) { { resources: @registry.list_resources(@protocol.caller_in(env)) } }
-          when 'tools/call' then audited(env, tool: params['name']) { call_tool(params, meta, env) }
-          when 'resources/read' then audited(env, resource: params['uri']) { read_resource(params, meta, env) }
+          when 'tools/call' then audited(env, Audit.target(@registry, :tool, params['name'])) { call_tool(params, meta, env) }
+          when 'resources/read' then audited(env, Audit.target(@registry, :resource, params['uri'])) { read_resource(params, meta, env) }
           else
             # initialize is how a 2025-11-25 or earlier client opens. It has
             # no way to learn what to do next except from this message.

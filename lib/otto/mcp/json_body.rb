@@ -3,6 +3,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'stringio'
 
 class Otto
   module MCP
@@ -29,24 +30,53 @@ class Otto
         data
       end
 
-      # Read a request body, stopping one byte past +max_bytes+. A body with
-      # no Content-Length (a chunked request) is read this way too, so it
-      # never costs more than the limit. Reads until the input ends, since
-      # an input may return fewer bytes than asked for.
+      # Where {.buffer!} keeps the body it read: the String, or nil when the
+      # body was longer than the limit.
+      BUFFER_KEY = 'otto.mcp.body'
+
+      # Read the request body once, stopping one byte past +max_bytes+, and
+      # put what was read back as a rewindable buffer.
+      #
+      # Rack 3 does not require +rack.input+ to rewind, so a reader that
+      # consumes the stream must leave something the next one can read. The
+      # first caller reads and records the result in env; every later caller,
+      # such as Otto::MCP::BodyLimit after the tools/call throttle in front
+      # of Otto, gets that result without reading again. A body with no
+      # Content-Length (a chunked request) is read the same way, so it never
+      # costs more than the limit.
+      #
+      # @param env [Hash] Rack env
+      # @param max_bytes [Integer, nil] nil reads the whole body
+      # @return [String, nil] the body as binary, or nil when it is longer
+      #   than +max_bytes+ or was found longer by an earlier caller
+      def self.buffer!(env, max_bytes)
+        unless env.key?(BUFFER_KEY)
+          input             = env['rack.input']
+          body              = input ? read(input, max_bytes) : String.new(encoding: Encoding::BINARY)
+          env[BUFFER_KEY]   = body
+          env['rack.input'] = StringIO.new(body || String.new(encoding: Encoding::BINARY))
+        end
+
+        body = env[BUFFER_KEY]
+        body if body && (max_bytes.nil? || body.bytesize <= max_bytes)
+      end
+
+      # Read an input until it ends, or one byte past +max_bytes+. An input
+      # may return fewer bytes than asked for.
       #
       # @param input [#read] the Rack input
-      # @param max_bytes [Integer]
+      # @param max_bytes [Integer, nil] nil reads to the end
       # @return [String, nil] the body as binary, or nil when it is longer
       #   than +max_bytes+
       def self.read(input, max_bytes)
         body = String.new(encoding: Encoding::BINARY)
-        while body.bytesize <= max_bytes
-          chunk = input.read(max_bytes + 1 - body.bytesize)
+        while max_bytes.nil? || body.bytesize <= max_bytes
+          chunk = input.read(max_bytes ? max_bytes + 1 - body.bytesize : 65_536)
           break if chunk.nil? || chunk.empty?
 
           body << chunk.b
         end
-        body unless body.bytesize > max_bytes
+        body unless max_bytes && body.bytesize > max_bytes
       end
 
       # @param env [Hash] Rack env

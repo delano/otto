@@ -92,7 +92,7 @@ RSpec.describe 'MCP input request URLs' do # rubocop:disable RSpec/DescribeClass
     it 'records the call as failed in the audit line' do
       ask(app, 'https://evil.example.com/h')
 
-      expect(log.string.lines.grep(/MCP call --/).first).to include('outcome=>"failed"')
+      expect(log.string.lines.grep(/MCP call --/).first).to include({ outcome: 'failed' }.inspect.delete_prefix('{').delete_suffix('}'))
     end
 
     it 'refuses every input request when it is empty' do
@@ -107,12 +107,39 @@ RSpec.describe 'MCP input request URLs' do # rubocop:disable RSpec/DescribeClass
       expect(sent?(ask(open, 'http://anywhere.example/h'))).to be(true)
     end
 
-    it 'takes entries in the allowed_origins format' do
-      expect { build_endpoint(**endpoint_options, input_request_origins: ['https://app.example.com/path']) }
-        .to raise_error(ArgumentError, %r{input_request_origins entries are scheme://host\[:port\] with nothing after})
-      expect { build_endpoint(**endpoint_options, input_request_origins: ['https://app.example.com:port']) }
-        .to raise_error(ArgumentError, /input_request_origins entries/)
-      expect { build_endpoint(**endpoint_options, input_request_origins: 5) }.to raise_error(ArgumentError, /input_request_origins entries/)
+    it 'takes http or https entries with a DNS name or an IP address and an optional port' do
+      app = build_endpoint(**endpoint_options, input_request_origins: ['HTTPS://App.Example.com:443', 'http://192.0.2.10:8080',
+                                                                       'https://[2001:db8::1]', 'https://xn--bcher-kva.example'])
+
+      expect(app.mcp_server.protocol.settings.input_request_origins)
+        .to eq(['https://app.example.com', 'http://192.0.2.10:8080', 'https://[2001:db8::1]', 'https://xn--bcher-kva.example'])
+    end
+
+    {
+      'a path' => 'https://app.example.com/path',
+      'a trailing slash' => 'https://app.example.com/',
+      'a user name' => 'https://user@app.example.com',
+      'a user name and password' => 'https://user:secret-pw@app.example.com',
+      'a wildcard' => 'https://*.example.com',
+      'a trailing dot' => 'https://app.example.com.',
+      'a name that is not ASCII' => 'https://bücher.example',
+      'another scheme' => 'ftp://app.example.com',
+      'a port that is not a number' => 'https://app.example.com:port',
+      'a port out of range' => 'https://app.example.com:70000',
+      'an IPv6 address that is not one' => 'https://[zz::1]',
+      'a query' => 'https://app.example.com?x=1',
+    }.each do |label, entry|
+      it "refuses an entry with #{label}, without printing it" do
+        expect { build_endpoint(**endpoint_options, input_request_origins: ['https://ok.example', entry]) }
+          .to raise_error(ArgumentError, %r{\AMCP input_request_origins\[1\] must be http:// or https:// with a DNS name}) { |error|
+            expect(error.message).not_to include(entry)
+          }
+      end
+    end
+
+    it 'refuses a value that is not a String or an Array' do
+      expect { build_endpoint(**endpoint_options, input_request_origins: 5) }
+        .to raise_error(ArgumentError, /input_request_origins must be a String or an Array of Strings, got Integer/)
     end
   end
 

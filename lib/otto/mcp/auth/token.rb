@@ -67,8 +67,17 @@ class Otto
       # +env['otto.mcp.auth']+ for the protocol handler and for tool and
       # resource handlers. Any value already under that key is removed first,
       # so an outer application cannot supply the caller.
+      #
+      # Once the authenticator has answered, or raised, the headers a token
+      # can be sent in are removed from env, so handlers, error handlers and
+      # request completion hooks do not see the token. An authenticator that
+      # needs to pass something on puts it in the Context it returns.
       class TokenMiddleware
         AUTH_ENV_KEY = 'otto.mcp.auth'
+
+        # The env keys of the headers TokenAuth reads a token from. BearerAuth
+        # reads the first.
+        CREDENTIAL_ENV_KEYS = %w[HTTP_AUTHORIZATION HTTP_X_MCP_TOKEN].freeze
 
         # The authenticator object that produced the context. The protocol
         # handler uses a context only when this is its own authenticator, so
@@ -91,9 +100,9 @@ class Otto
           # Fail closed: this middleware is only mounted when MCP auth was
           # requested, so a missing authenticator is a misconfiguration, not a
           # licence to serve the endpoint unauthenticated (issue #258).
-          auth    = @security_config&.mcp_auth
-          outcome = auth&.authenticate(env)
-          return unauthorized_response(env, auth) unless outcome
+          auth             = @security_config&.mcp_auth
+          outcome, refusal = authenticate(auth, env)
+          return refusal if refusal
 
           if outcome.is_a?(Otto::MCP::Auth::Context)
             env[AUTH_ENV_KEY]    = outcome
@@ -104,6 +113,18 @@ class Otto
         end
 
         private
+
+        # The refusal is built before the credential headers are removed,
+        # since its challenge says whether a token was presented.
+        #
+        # @return [Array] the outcome, and the 401 response when it is a
+        #   refusal
+        def authenticate(auth, env)
+          outcome = auth&.authenticate(env)
+          [outcome, (unauthorized_response(env, auth) unless outcome)]
+        ensure
+          CREDENTIAL_ENV_KEYS.each { |key| env.delete(key) }
+        end
 
         # Exact endpoint only, normalized as the router normalizes it. A prefix
         # match would answer 401 for sibling paths (/admin beside /a) that the

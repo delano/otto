@@ -50,6 +50,14 @@ RSpec.describe Otto::MCP::Tool do
       expect(tool(input_schema: open_schema).input_violations('operation_id' => 'a', 'more' => 1)).to be_empty
     end
 
+    it 'keeps an explicit unevaluatedProperties at the root of the input schema' do
+      composed = { type: 'object', unevaluatedProperties: false, allOf: [{ properties: { operation_id: { type: 'string' } } }] }
+
+      expect(tool(input_schema: composed).input_schema).not_to have_key('additionalProperties')
+      expect(tool(input_schema: composed).input_violations('operation_id' => 'a')).to be_empty
+      expect(tool(input_schema: composed).input_violations('operation_id' => 'a', 'more' => 1)).not_to be_empty
+    end
+
     it 'lists what a client needs and nothing about the handler or scopes' do
       built = tool(output_schema: output_schema, scopes: %w[handoff:read], title: 'Delivery status',
                    annotations: { readOnlyHint: true })
@@ -60,6 +68,63 @@ RSpec.describe Otto::MCP::Tool do
 
     it 'leaves optional members out of the listing' do
       expect(tool.listing.keys).to eq(%i[name description inputSchema])
+    end
+  end
+
+  describe 'the output schema' do
+    it 'closes an object root that does not say what it does with other properties' do
+      built = tool(output_schema: { type: 'object', properties: { state: { type: 'string' } } })
+
+      expect(built.output_schema['additionalProperties']).to be(false)
+      expect(built.listing[:outputSchema]['additionalProperties']).to be(false)
+      expect(built.output_violations('state' => 'queued', 'receipt_key' => 'r')).to eq([{ keyword: 'schema', schema_pointer: '/additionalProperties' }])
+    end
+
+    it 'closes a root whose type list includes object' do
+      expect(tool(output_schema: { type: %w[object null] }).output_schema['additionalProperties']).to be(false)
+    end
+
+    it 'keeps a stated additionalProperties or unevaluatedProperties' do
+      expect(tool(output_schema: { type: 'object', additionalProperties: true }).output_schema['additionalProperties']).to be(true)
+      expect(tool(output_schema: { type: 'object', unevaluatedProperties: false }).output_schema).not_to have_key('additionalProperties')
+    end
+
+    it 'leaves a root that is not an object as it was given' do
+      expect(tool(output_schema: { type: 'array', items: { type: 'string' } }).output_schema).not_to have_key('additionalProperties')
+      expect(tool(output_schema: { anyOf: [{ type: 'string' }] }).output_schema).not_to have_key('additionalProperties')
+    end
+
+    it 'closes only the root' do
+      nested = tool(output_schema: { type: 'object', properties: { meta: { type: 'object' } } }).output_schema
+
+      expect(nested.dig('properties', 'meta')).to eq('type' => 'object')
+    end
+  end
+
+  describe 'annotations' do
+    it 'accepts title and the four hints, with Symbol or String keys' do
+      built = tool(annotations: { title: 'Status', readOnlyHint: true, 'destructiveHint' => false, idempotentHint: true,
+                                  openWorldHint: false })
+
+      expect(built.annotations).to eq('title' => 'Status', 'readOnlyHint' => true, 'destructiveHint' => false,
+        'idempotentHint' => true, 'openWorldHint' => false)
+      expect(built.annotations).to be_frozen
+    end
+
+    {
+      'a misspelled hint' => [{ readonlyHint: true }, 'readonlyHint'],
+      'a hint that is not true or false' => [{ readOnlyHint: 'yes' }, 'readOnlyHint'],
+      'a title that is not a String' => [{ title: 7 }, 'title'],
+      'a key MCP does not define' => [{ priority: 1, readOnlyHint: true }, 'priority'],
+    }.each do |label, (annotations, named)|
+      it "refuses #{label}, naming the key" do
+        expect { tool(annotations: annotations) }
+          .to raise_error(ArgumentError, /annotations are title \(a String\) and readOnlyHint, .* got #{named}\z/)
+      end
+    end
+
+    it 'refuses annotations that are not a Hash' do
+      expect { tool(annotations: [:readOnlyHint]) }.to raise_error(ArgumentError, /annotations must be a Hash, got Array/)
     end
   end
 

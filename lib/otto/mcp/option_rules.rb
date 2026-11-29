@@ -88,10 +88,14 @@ class Otto
       end
       private_class_method :check_resource!
 
+      # A hosted endpoint usually runs as more than one process, and a
+      # generated request_state_secret differs in each, so a client's retry
+      # would be refused by any process that did not issue its state.
       def self.check_hosted!(canonical)
-        missing = %i[authenticator resource_uri authorization_servers].reject { |key| canonical.key?(key) }
+        missing = %i[authenticator resource_uri authorization_servers request_state_secret].reject { |key| canonical.key?(key) }
         raise ArgumentError, "MCP hosted: true requires #{missing.join(', ')}" unless missing.empty?
 
+        check_hosted_urls!(canonical)
         canonical[:protocol_versions] ||= MODERN_PROTOCOL_VERSIONS
         legacy = canonical[:protocol_versions] & LEGACY_PROTOCOL_VERSIONS
         return if legacy.empty?
@@ -125,6 +129,29 @@ class Otto
         raise ArgumentError, "MCP hosted: true sends input requests to https URLs only, got input_request_origins #{plain.join(', ')}"
       end
       private_class_method :check_hosted_guards!
+
+      # The resource URI and the authorization servers are published in the
+      # protected resource metadata, and a client sends its credentials to
+      # them. The message names the options, not the URLs, which could
+      # contain a password.
+      def self.check_hosted_urls!(canonical)
+        urls = { 'resource_uri' => canonical[:resource_uri] }
+        canonical[:authorization_servers].each_with_index { |url, index| urls["authorization_servers[#{index}]"] = url }
+        refused = urls.reject { |_name, url| https_without_userinfo?(url) }.keys
+        return if refused.empty?
+
+        raise ArgumentError,
+              'MCP hosted: true requires https URLs with no user name or password for resource_uri and ' \
+              "authorization_servers, got #{refused.join(', ')}"
+      end
+      private_class_method :check_hosted_urls!
+
+      # Called with a URL that http_uri has accepted. The authority is read
+      # from the String, since URI drops an empty userinfo such as https://@host.
+      def self.https_without_userinfo?(url)
+        URI.parse(url).is_a?(URI::HTTPS) && !url[%r{\A[^:]+://([^/?#]*)}, 1].include?('@')
+      end
+      private_class_method :https_without_userinfo?
 
       def self.protocol_versions(value)
         versions = list(:protocol_versions, value)

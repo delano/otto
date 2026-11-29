@@ -35,6 +35,12 @@ class Otto
       # At most this many argument violations are reported to the caller.
       MAX_REPORTED_VIOLATIONS = 10
 
+      # The behavior hints MCP defines for a tool, each true or false. The
+      # only other annotation is +title+, a String.
+      ANNOTATION_HINTS = %w[readOnlyHint destructiveHint idempotentHint openWorldHint].freeze
+
+      BOOLEANS = [true, false].freeze
+
       attr_reader :name, :title, :description, :input_schema, :output_schema, :scopes, :annotations, :handler
 
       # Build the tool a +TOOL+ route line or a positional registration
@@ -66,8 +72,11 @@ class Otto
       # @param output_schema [Hash, nil] JSON Schema for the return value
       # @param scopes [Array<String>, nil] scopes a caller must have
       # @param title [String, nil] display name
-      # @param annotations [Hash, nil] behavior hints passed to clients
-      # @raise [ArgumentError] for an invalid name, handler, schema or scope
+      # @param annotations [Hash, nil] passed to clients: +title+ (a String)
+      #   and the {ANNOTATION_HINTS} (true or false), with Symbol or String
+      #   keys
+      # @raise [ArgumentError] for an invalid name, handler, schema, scope or
+      #   annotation
       # @raise [Otto::OptionalDependencyError] if json_schemer is not installed
       # rubocop:disable-next Metrics/ParameterLists -- a keyword-only definition
       def initialize(name:, handler:, description:, input_schema:,
@@ -81,11 +90,11 @@ class Otto
         @description = text!(description, "MCP tool #{name} description")
         @handler     = handler!(handler)
         @scopes      = self.class.normalize_scopes(scopes || [], "MCP tool #{name}")
-        @annotations = annotations && JSON.parse(JSON.generate(annotations), freeze: true)
+        @annotations = annotations.nil? ? nil : annotations!(annotations)
 
         Validator.ensure_available!
         @input_schema  = Schema.input(input_schema, "MCP tool #{name} input_schema")
-        @output_schema = output_schema && Schema.normalize(output_schema, "MCP tool #{name} output_schema")
+        @output_schema = output_schema && Schema.output(output_schema, "MCP tool #{name} output_schema")
         @input_check   = Schema.compile(@input_schema, "MCP tool #{name} input_schema")
         @output_check  = @output_schema && Schema.compile(@output_schema, "MCP tool #{name} output_schema")
         freeze
@@ -151,6 +160,24 @@ class Otto
         value.dup.freeze
       end
 
+      # Annotations reach clients as they are given, so a misspelled or
+      # mistyped hint would be passed on as if it meant something.
+      def annotations!(annotations)
+        raise ArgumentError, "MCP tool #{name} annotations must be a Hash, got #{annotations.class}" unless annotations.is_a?(Hash)
+
+        given   = annotations.transform_keys(&:to_s)
+        invalid = given.reject do |key, value|
+          key == 'title' ? value.is_a?(String) : ANNOTATION_HINTS.include?(key) && BOOLEANS.include?(value)
+        end
+        unless invalid.empty?
+          raise ArgumentError,
+                "MCP tool #{name} annotations are title (a String) and #{ANNOTATION_HINTS.join(', ')} (true or false), " \
+                "got #{invalid.keys.join(', ')}"
+        end
+
+        JSON.parse(JSON.generate(given), freeze: true)
+      end
+
       def handler!(handler)
         return handler if handler.respond_to?(:call)
         return handler.dup.freeze if handler.is_a?(String) && handler.match?(/\A[A-Z][\w:]*\.\w+[?!]?\z/)
@@ -173,15 +200,32 @@ class Otto
       module Schema
         NETWORK_REF = %r{\A[a-z][a-z0-9+.-]*://}i
 
+        # A root that states either of these says what it does with
+        # properties it does not name.
+        ROOT_CLOSERS = %w[additionalProperties unevaluatedProperties].freeze
+
         # @return [Hash] a deep-frozen, String-keyed copy whose root rejects
         #   properties it does not name, unless it says otherwise
         def self.input(schema, label)
           copy = plain(schema, label)
           raise ArgumentError, "#{label} must have type \"object\" at its root" unless copy['type'] == 'object'
 
-          copy['additionalProperties'] = false unless copy.key?('additionalProperties')
-          normalize(copy, label)
+          normalize(close_root(copy), label)
         end
+
+        # @return [Hash] a deep-frozen, String-keyed copy. A root whose type
+        #   is or includes +object+ rejects properties it does not name,
+        #   unless it says otherwise.
+        def self.output(schema, label)
+          copy = plain(schema, label)
+          normalize(Array(copy['type']).include?('object') ? close_root(copy) : copy, label)
+        end
+
+        def self.close_root(copy)
+          copy['additionalProperties'] = false if ROOT_CLOSERS.none? { |keyword| copy.key?(keyword) }
+          copy
+        end
+        private_class_method :close_root
 
         # @return [Hash] a deep-frozen, String-keyed copy
         def self.normalize(schema, label)

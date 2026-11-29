@@ -19,14 +19,17 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
   let(:authenticator) do
     uri = resource_uri
     lambda do |token, _env|
-      Otto::MCP::Auth::Context.new(subject: 'cust_reader', client_id: 'client_a', scopes: 'handoff:read', audience: uri) if token == 'token-reader'
+      next unless token == 'token-reader'
+
+      Otto::MCP::Auth::Context.new(subject: 'cust_reader', client_id: 'client_a', scopes: 'handoff:read', audience: uri,
+        issuer: 'https://auth.example.com')
     end
   end
   let(:hosted_options) do
     { hosted: true, http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
       authorization_servers: ['https://auth.example.com'], scopes_supported: %w[handoff:read],
       request_state_secret: 'request-state-secret-0123456789abcdef', enable_rate_limiting: false,
-      rate_limit_counter: MCPTestCounter.new }
+      rate_limit_counter: MCPTestCounter.new, input_request_origins: ['https://example.com'] }
   end
   let(:otto) { build_hosted }
 
@@ -47,9 +50,38 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
   end
 
   describe 'enabling' do
-    it 'requires an authenticator, a resource URI and authorization servers' do
+    it 'requires an authenticator, a resource URI, authorization servers and a request state secret' do
       expect { create_minimal_otto.enable_mcp!(hosted: true) }
-        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers')
+        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers, request_state_secret')
+    end
+
+    it 'refuses http for the resource URI or an authorization server' do
+      expect { build_hosted(resource_uri: 'http://mcp.example.com/mcp') }.to raise_error(ArgumentError, /got resource_uri\z/)
+      expect { build_hosted(authorization_servers: ['http://auth.example.com']) }
+        .to raise_error(ArgumentError, /got authorization_servers\[0\]\z/)
+    end
+
+    # Two Otto instances with the same options stand for two processes.
+    it 'opens on one process a request state that another issued' do
+      processes = Array.new(2) do
+        build_hosted.tap do |app|
+          app.register_mcp_tool('ask', description: 'Ask.', input_schema: { type: 'object' }, scopes: [],
+            output_schema: { type: 'object', properties: { retried: { type: 'boolean' } } }) do |_arguments, env|
+            next { retried: true } if env['otto.mcp.call'].retry?
+
+            Otto::MCP::InputRequired.url('k', url: 'https://example.com/page', message: 'Open the page.', state: { 'n' => 1 })
+          end
+        end
+      end
+      capable = { 'elicitation' => { 'url' => {} } }
+      state   = modern_call(processes[0], 'tools/call', { 'name' => 'ask' }, token: 'token-reader', capabilities: capable)[2]
+                .dig('result', 'requestState')
+      retried = modern_call(processes[1], 'tools/call', { 'name' => 'ask', 'requestState' => state }, token: 'token-reader',
+        capabilities: capable)
+
+      expect(retried[0]).to eq(200)
+      expect(retried[2].dig('result', 'structuredContent')).to eq('retried' => true)
+      expect(log.string).not_to include('request_state_secret is not set')
     end
 
     it 'serves 2026-07-28 only' do
@@ -66,7 +98,8 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
     it 'can be enabled from Otto.new with the mcp_ spellings' do
       app = Otto.new(nil, mcp_enabled: true, mcp_hosted: true, mcp_endpoint: '/mcp', mcp_authenticator: authenticator,
         mcp_resource_uri: resource_uri, mcp_authorization_servers: ['https://auth.example.com'], mcp_rate_limiting: false,
-        mcp_rate_limit_counter: MCPTestCounter.new)
+        mcp_rate_limit_counter: MCPTestCounter.new,
+        mcp_request_state_secret: 'request-state-secret-0123456789abcdef')
 
       expect(app.mcp_server).to be_hosted
       expect(modern_call(app, 'server/discover', {}, token: 'token-reader')[0]).to eq(200)
@@ -116,8 +149,49 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
       expect(app.mcp_server).not_to be_enabled
     end
 
+    describe 'an output schema' do
+      let(:leaky) do
+        { type: 'object', additionalProperties: false,
+          properties: { state: { type: 'string' }, receipt: { type: 'object', properties: { id: { type: 'string' } } } } }
+      end
+
+      it 'is refused when a place in it can match members it does not describe, naming the JSON pointer' do
+        expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: leaky) }
+          .to raise_error(ArgumentError, 'MCP tool t on a hosted endpoint must describe every member of its result in output_schema: ' \
+                                         '#/properties/receipt can match an object and states neither additionalProperties nor ' \
+                                         'unevaluatedProperties. A stated additionalProperties: true or items: true is accepted.')
+        expect(otto.mcp_server.protocol.registry.list_tools).to be_empty
+      end
+
+      it 'is refused when it is empty' do
+        expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: {}) }
+          .to raise_error(ArgumentError, /# can match an object .*; # can match an array/)
+      end
+
+      it 'is refused in the same way when the tool is handed straight to the registry' do
+        tool = Otto::MCP::Tool.new(name: 't', handler: ->(_a, _e) {}, **definition, output_schema: leaky)
+
+        expect { otto.mcp_server.protocol.registry.add_tool(tool) }.to raise_error(ArgumentError, %r{#/properties/receipt})
+      end
+
+      it 'is accepted with a stated additionalProperties: true' do
+        stated = leaky.merge(properties: leaky[:properties].merge(receipt: { type: 'object', additionalProperties: true }))
+
+        expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: stated) }.not_to raise_error
+      end
+
+      # The root is closed for every declared tool, so a bare object root
+      # describes every member: it has none.
+      it 'is accepted as a bare object root, which Otto closes' do
+        otto.register_mcp_tool('t', ->(_a, _e) { { leaked: 'x' } }, **definition)
+
+        expect(call('tools/call', { 'name' => 't' })[0]).to eq(500)
+      end
+    end
+
     it 'accepts scopes: [] as an explicit statement that any authenticated caller may use the tool' do
-      otto.register_mcp_tool('whoami', ->(_a, env) { { subject: env['otto.mcp.auth'].subject } }, **definition)
+      otto.register_mcp_tool('whoami', ->(_a, env) { { subject: env['otto.mcp.auth'].subject } }, **definition,
+        output_schema: { type: 'object', properties: { subject: { type: 'string' } } })
 
       expect(call('tools/call', { 'name' => 'whoami' }, token: 'token-reader')[2].dig('result', 'structuredContent'))
         .to eq('subject' => 'cust_reader')

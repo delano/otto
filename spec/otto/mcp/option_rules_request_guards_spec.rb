@@ -13,7 +13,8 @@ RSpec.describe Otto::MCP::OptionRules do
   let(:counter)       { ->(_key, _period) { 1 } }
   let(:hosted) do
     { hosted: true, authenticator: authenticator, resource_uri: 'https://mcp.example.com/mcp',
-      authorization_servers: ['https://auth.example.com'], rate_limit_counter: counter }
+      authorization_servers: ['https://auth.example.com'], rate_limit_counter: counter,
+      request_state_secret: 'request-state-secret-0123456789abcdef' }
   end
 
   def norm(opts, scope = :explicit)

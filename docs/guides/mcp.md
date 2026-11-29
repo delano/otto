@@ -216,17 +216,19 @@ String that names a class method, such as `'AppMCP.create_user'`. It receives
 | --- | --- | --- |
 | `description:` | yes | Shown to the client and the model. |
 | `input_schema:` | yes | JSON Schema for `arguments`. Its root `type` must be `object`. |
-| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value. |
+| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value. On a hosted endpoint it must [describe every member](#closed-output-schemas). |
 | `scopes:` | on a hosted endpoint | Scopes a caller must have. See [scopes](#require-scopes-for-a-tool-or-resource). |
 | `title:` | no | Display name. |
-| `annotations:` | no | Behavior hints such as `readOnlyHint`, passed to the client unchanged. |
+| `annotations:` | no | `title` (a String) and the hints `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` (each `true` or `false`), passed to the client. |
 
 A tool name is 1 to 128 letters, digits, underscores, hyphens and dots, and a
 name can be registered once. A definition that Otto cannot enforce raises
 `ArgumentError` at registration: an invalid JSON Schema, a `$ref` that does
 not resolve inside the schema, a `$ref` to a network address, or an
 `x-mcp-header` annotation. Otto does not fetch remote schemas and does not
-implement the `Mcp-Param-*` request headers.
+implement the `Mcp-Param-*` request headers. `annotations:` with any other key,
+or with a value of another type, also raises `ArgumentError`. Otto checks the
+keys and types of the hints, not whether they describe the handler.
 
 A declared tool cannot be replaced, and neither can a resource that requires
 scopes. A `TOOL` or `MCP` route line that names one raises
@@ -236,12 +238,12 @@ cannot drop the schemas or scopes of an earlier one.
 On every call to a declared tool:
 
 1. **Arguments are checked against `input_schema` before the handler runs.**
-   When the schema does not set `additionalProperties` at its root, Otto adds
-   `additionalProperties: false` and advertises the schema that way, so an
-   argument the schema does not name is refused. Set `additionalProperties:
-   true` to accept other arguments. A call with invalid arguments returns a
-   tool result with `isError: true` whose text names each location and rule,
-   and never a value:
+   When the root states neither `additionalProperties` nor
+   `unevaluatedProperties`, Otto adds `additionalProperties: false` and
+   advertises the schema that way, so an argument the schema does not name is
+   refused. Set `additionalProperties: true` to accept other arguments. A call
+   with invalid arguments returns a tool result with `isError: true` whose
+   text names each location and rule, and never a value:
 
    ```json
    {"content":[{"type":"text","text":"Invalid arguments for tool create_user: object property at `/role` is a disallowed additional property"}],"isError":true}
@@ -252,7 +254,10 @@ On every call to a declared tool:
    and as a text block that contains the same JSON. A value that does not
    conform is never sent. The client receives a JSON-RPC internal error, and
    Otto logs the code `tool_output_invalid` with the failed keyword and its
-   location in the schema.
+   location in the schema. An output schema whose root `type` is or includes
+   `object` is closed the same way as an input schema, so a handler that
+   returns a member the root does not name fails the check. Only the root is
+   closed: state `additionalProperties: false` on each nested object.
 
 3. **Without an `output_schema`, the return value's `to_s` is the text result.**
 
@@ -359,6 +364,10 @@ unknown credentials return HTTP `401` and this JSON-RPC error:
 An endpoint that serves only `2026-07-28` sends the same body without the
 `id` member.
 
+Once the token is checked, Otto removes the `Authorization` and `X-MCP-Token`
+headers from the request's env, whatever the outcome, so handlers, error
+handlers and request completion hooks do not see a token.
+
 Supplying `nil`, a blank string, or an otherwise empty token value raises
 `ArgumentError`. An explicit empty array means no token authentication is
 mounted, so do not use it as a way to disable access.
@@ -397,7 +406,7 @@ verifier = lambda do |token, _env|
     tenant: verified['org'],
     scopes: verified['scope'],       # 'a b', or an Array
     audience: verified['aud'],       # every resource the token was issued for
-    issuer: verified['iss'],         # needed when more than one server issues tokens
+    issuer: verified['iss'],         # one of authorization_servers, when that is set
   )
 end
 
@@ -423,12 +432,19 @@ How Otto treats the request and the authenticator's answer:
   never reported as a refusal or as a success.
 - `Otto::MCP::AuthenticatorError` has the class and backtrace of the original
   exception and not its message. An authenticator works with the token, and
-  its exceptions can quote it, so the message is kept out of the log. The
-  original is the error's `cause`. Register an error handler for
+  its exceptions can quote it, so the message is kept out of the log. It has
+  no `cause`, so an error reporter that follows causes does not find the
+  message there either. Register an error handler for
   `Otto::MCP::AuthenticatorError` to map such failures to another status.
-- `issuer:` is optional. Give it when the endpoint accepts tokens from more
-  than one authorization server: two servers can issue the same `subject`,
-  and the issuer is part of what Otto binds a `requestState` to.
+- Once the authenticator has answered or raised, Otto removes the
+  `Authorization` and `X-MCP-Token` headers from the request's env. Tool and
+  resource handlers, error handlers and request completion hooks see no
+  token. Put anything a handler needs from the token in the `Context`.
+- `issuer:` is required when `authorization_servers:` is set: see
+  [tokens issued for this endpoint](#tokens-issued-for-this-endpoint).
+  Otherwise give it when the endpoint accepts tokens from more than one
+  authorization server: two servers can issue the same `subject`, and the
+  issuer is part of what Otto binds a `requestState` to.
 - A refused request gets `401` and a `WWW-Authenticate: Bearer` challenge. The
   challenge has `error="invalid_token"` when the request sent a Bearer
   credential, names `scopes_supported` when that option is set, and names the
@@ -485,7 +501,15 @@ not include that URI, compared as an exact string, and logs
 report the audience it verified. A token your authorization server issued for
 another API is refused even though the authenticator accepted it.
 
-Otto does not verify tokens. Signature, expiry, issuer and revocation are the
+When `authorization_servers:` is set, Otto also refuses any `Context` whose
+`issuer` is missing or is not one of those URLs, compared as exact strings,
+and logs `MCP token not issued by an authorization server of this endpoint`.
+The authenticator may trust more issuers than the endpoint publishes, and a
+token from one of the others is refused. Without `authorization_servers:`,
+the issuer is not compared.
+
+Otto does not verify tokens. It compares the audience and issuer the
+authenticator reports. Signature, expiry, issuer and revocation are the
 authenticator's work, and Otto calls it on every request, so a revoked token
 stops working as soon as the authenticator says so.
 
@@ -643,9 +667,12 @@ otto.enable_mcp!(
 | Requirement | Reason |
 | --- | --- |
 | `authenticator:` | Every request has a verified caller. `auth_tokens:` and `allow_unauthenticated: true` are refused. |
-| `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint, and a client must be able to find where to get one. |
+| `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint by one of these servers, and a client must be able to find where to get one. |
+| https in `resource_uri:` and every `authorization_servers:` entry, with no user name or password | A client sends its credentials to these URLs. The error names the option, or the entry by its index, and does not print the URL. |
+| `request_state_secret:` | A public endpoint usually runs as more than one process. A key generated per process would make a retry fail whenever it reached another process. |
 | `2026-07-28` only | `protocol_versions` defaults to it, and a list that includes `2024-11-05` is refused. |
-| Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. Otto does not close an output schema: it admits any property the schema does not forbid, so state `additionalProperties: false` on each object a tool returns. `scopes: []` states that any authenticated caller may use the tool. |
+| Every tool states `output_schema:` and `scopes:` | Every return value is checked against a schema the tool states, and no tool is open to every caller by omission. `scopes: []` states that any authenticated caller may use the tool. |
+| Every output schema describes every member | A result cannot have a member the schema does not describe. See [closed output schemas](#closed-output-schemas). |
 | Every resource states `scopes:` | As for tools. |
 | No `MCP` or `TOOL` route lines | A route line has no place for schemas or scopes. Loading one raises `Otto::RouteDefinitionError`. Use `register_mcp_tool` and `register_mcp_resource`. |
 | Enabled before anything is registered | `enable_mcp!(hosted: true)` raises if a tool or resource is already registered, for example from a routes file loaded with `mcp_http: false`. |
@@ -656,6 +683,43 @@ otto.enable_mcp!(
 `output_schema: nil` and `scopes: nil` count as not stated. The registry of a
 hosted endpoint applies the same rules to anything handed to it directly.
 
+### Closed output schemas
+
+On a hosted endpoint, `register_mcp_tool` raises `ArgumentError` for an output
+schema with a place where a conforming result could have members the schema
+does not describe. The message names each such place by its JSON pointer:
+
+```text
+MCP tool get_delivery_status on a hosted endpoint must describe every member of its result in output_schema: #/properties/receipt can match an object and states neither additionalProperties nor unevaluatedProperties. A stated additionalProperties: true or items: true is accepted.
+```
+
+A place is open when it is:
+
+- a subschema that can match an object and states neither
+  `additionalProperties` nor `unevaluatedProperties`;
+- a subschema that can match an array and states neither `items` nor
+  `unevaluatedItems`;
+- `true`, or a subschema such as `{}` or `{ format: 'date-time' }` that has no
+  `type` and so can match an object or an array.
+
+A subschema with `enum` or `const`, or with a `type` that excludes objects and
+arrays, is closed. Stating `true` for one of the four keywords above is
+accepted as a choice the schema makes.
+
+Otto checks the subschemas under `properties`, `patternProperties`,
+`additionalProperties`, `unevaluatedProperties`, `items`, `prefixItems`,
+`unevaluatedItems`, `$defs` and `definitions`. A subschema under `allOf`,
+`anyOf`, `oneOf`, `then`, `else` or `dependentSchemas` applies to the same
+value as its parent, so it need not close what the parent closes, and a parent
+with one of those keywords or a `$ref` leaves the closing to them. `if`, `not`,
+`contains` and `propertyNames` only narrow what a value may be and are not
+checked. A schema that declares a `$schema` other than JSON Schema 2020-12 is
+refused, since its keywords can mean something else.
+
+A closed schema still admits any string where a string is allowed. To keep a
+key or a URL out of a string member, give it an `enum`, a `pattern` or a
+`format`.
+
 ### What remains the application's work
 
 - Verifying tokens, as described above.
@@ -663,10 +727,11 @@ hosted endpoint applies the same rules to anything handed to it directly.
   ownership.
 - The page behind a URL input request, including the check that the person
   who opened it is the caller it was issued to.
-- Keeping secrets and handles that grant access out of tool results. An output
-  schema with `additionalProperties: false` turns a handler that returns more
-  than intended into an error instead of a disclosure, but only for the
-  fields the schema describes.
+- Keeping secrets and handles that grant access out of tool results. A closed
+  output schema turns a handler that returns an extra member into an error
+  instead of a disclosure, but a string member can still contain anything its
+  schema allows. The message of an `Otto::MCP::ToolError`, and the message and
+  URL of an input request, are not checked against the output schema.
 - Quotas that are business rules, such as how many invitations a tenant may
   send in a day. The [caller rate limits](#limits-per-caller) count requests,
   not what they do.
@@ -757,9 +822,10 @@ What Otto does with an input request:
   operation record, as the example does by looking the operation up.
 
 Set `request_state_secret:` to a stable value of at least 32 bytes when the
-application runs as more than one process. Without it, each process generates
-its own key and refuses states the others issued. Otto logs a warning the
-first time a process issues a state under a generated key. Give each endpoint
+application runs as more than one process. A hosted endpoint refuses to boot
+without it. Without it, each process generates its own key and refuses states
+the others issued. Otto logs a warning the first time a process issues a state
+under a generated key. Give each endpoint
 its own secret: two endpoints with the same secret, endpoint path and
 resource URI are one endpoint as far as a state is concerned.
 
@@ -892,11 +958,11 @@ Strings. Providing two spellings of one option with different values raises
 | `protocol_versions` | `mcp_protocol_versions` | `'2024-11-05'`; `'2026-07-28'` when hosted | String or array of the revisions to serve. |
 | `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
 | `hosted` | `mcp_hosted` | `false` | Requires the settings in [Hosted endpoints](#hosted-endpoints). |
-| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. |
-| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. |
+| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. Must be https when hosted. |
+| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. A token's issuer must be one of them. Each must be https when hosted. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
 | `allowed_origins` | `mcp_allowed_origins` | none | Array of origins a browser may call from. `[]` admits none. |
-| `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. |
+| `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. Required when hosted. |
 | `server_info` | `mcp_server_info` | Otto's name and version | Hash with `name` and `version`, and optionally `title`. |
 | `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
 | `cache_ttl_ms` | `mcp_cache_ttl_ms` | `0` | `ttlMs` of `server/discover` and list results. |

@@ -40,8 +40,10 @@ class Otto
         # @param claims [Hash] other verified values for handlers; Otto does
         #   not read them
         # @param issuer [String, nil] the authorization server that issued
-        #   the token. Give it when the endpoint accepts tokens from more
-        #   than one, since two issuers can use the same subject.
+        #   the token. Required when the endpoint names
+        #   +authorization_servers+, which must include it. Otherwise give it
+        #   when the endpoint accepts tokens from more than one, since two
+        #   issuers can use the same subject.
         # @raise [ArgumentError] if subject is not a non-blank String
         def initialize(subject:, client_id: nil, tenant: nil, scopes: [], audience: [], claims: {}, issuer: nil)
           named = subject.is_a?(String) && !subject.strip.empty?

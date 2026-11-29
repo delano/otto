@@ -16,7 +16,11 @@ RSpec.describe 'MCP input request URLs' do # rubocop:disable RSpec/DescribeClass
   let(:url_capable)  { { 'elicitation' => { 'url' => {} } } }
   let(:authenticator) do
     uri = resource_uri
-    ->(token, _env) { Otto::MCP::Auth::Context.new(subject: 'cust_1', client_id: 'client_a', audience: uri) if token == 'token-a' }
+    lambda do |token, _env|
+      next unless token == 'token-a'
+
+      Otto::MCP::Auth::Context.new(subject: 'cust_1', client_id: 'client_a', audience: uri, issuer: 'https://auth.example.com')
+    end
   end
   let(:endpoint_options) do
     { protocol_versions: '2026-07-28', http_endpoint: '/mcp', authenticator: authenticator, enable_rate_limiting: false,

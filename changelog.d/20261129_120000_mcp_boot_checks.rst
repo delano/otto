@@ -1,0 +1,64 @@
+Changed
+-------
+
+- ``register_mcp_tool`` adds ``additionalProperties: false`` to an
+  ``output_schema:`` whose root type is or includes ``object`` and which
+  states neither ``additionalProperties`` nor ``unevaluatedProperties``, as it
+  does for ``input_schema:``. A handler that returns a member the root does
+  not name fails the call instead of sending the member to the client. An
+  input schema that states ``unevaluatedProperties`` at its root no longer
+  has ``additionalProperties: false`` added.
+
+- ``annotations:`` on ``register_mcp_tool`` accepts only ``title`` (a String)
+  and ``readOnlyHint``, ``destructiveHint``, ``idempotentHint`` and
+  ``openWorldHint`` (each ``true`` or ``false``). Any other key or type raises
+  ``ArgumentError``.
+
+Security
+--------
+
+- On a ``hosted: true`` MCP endpoint, ``register_mcp_tool`` raises
+  ``ArgumentError`` for an output schema with a place where a conforming
+  result could have members the schema does not describe: a subschema that
+  can match an object and states neither ``additionalProperties`` nor
+  ``unevaluatedProperties``, one that can match an array and states neither
+  ``items`` nor ``unevaluatedItems``, or ``true``. The message names each
+  place by its JSON pointer. A stated ``true`` for one of those keywords is
+  accepted. A schema in a dialect other than JSON Schema 2020-12 is refused.
+
+- ``hosted: true`` refuses to boot without ``request_state_secret:``. Each
+  process of a hosted endpoint generated its own key, so a client's retry
+  of a call that asked for input failed whenever it reached another process.
+
+- ``hosted: true`` refuses to boot when ``resource_uri:`` or an
+  ``authorization_servers:`` entry is not an https URL or has a user name or
+  password in it. The error names the option or the entry's index and does
+  not print the URL. Endpoints that are not hosted still accept http.
+
+- An MCP endpoint with ``authorization_servers:`` refuses, with ``401``, a
+  context whose ``issuer`` is missing or not in that list as an exact string,
+  and logs ``MCP token not issued by an authorization server of this
+  endpoint``. An authenticator that trusts more issuers than the endpoint
+  publishes could otherwise admit a token from one of the others.
+
+- Once the MCP endpoint has authenticated a request, whatever the outcome,
+  Otto removes ``HTTP_AUTHORIZATION`` and ``HTTP_X_MCP_TOKEN`` from env, for
+  an authenticator and for static tokens, so handlers, error handlers and
+  request completion hooks do not see the token.
+  ``Otto::MCP::AuthenticatorError`` no longer keeps the authenticator's
+  exception as its ``cause``, whose message could quote the token.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` describes closed output schemas, the annotation
+  keys, the hosted requirements added here, the issuer comparison and the
+  removal of token headers.
+
+AI Assistance
+-------------
+
+- The boot and registration checks were designed and implemented with AI
+  assistance, from a review of the MCP security gap analysis against the
+  specification text at commit ``bd5bc16`` of
+  modelcontextprotocol/modelcontextprotocol.

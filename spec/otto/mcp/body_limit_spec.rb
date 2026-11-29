@@ -170,7 +170,8 @@ RSpec.describe Otto::MCP::BodyLimit do
     it 'cannot be turned off on a hosted endpoint' do
       expect do
         create_minimal_otto.enable_mcp!(hosted: true, authenticator: ->(_t, _e) {}, resource_uri: 'https://mcp.example.com/mcp',
-          authorization_servers: ['https://auth.example.com'], rate_limit_counter: MCPTestCounter.new, max_body_bytes: false)
+          authorization_servers: ['https://auth.example.com'], rate_limit_counter: MCPTestCounter.new, request_state_secret: 'request-state-secret-0123456789abcdef',
+          max_body_bytes: false)
       end.to raise_error(ArgumentError, /hosted: true refuses max_body_bytes: false/)
     end
   end

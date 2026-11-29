@@ -69,7 +69,8 @@ class Otto
     # Raised in place of whatever an authenticator raised. An authenticator
     # works with the token, and its exceptions can quote it, so Otto's error
     # handling is given this instead: the class of the original, its
-    # backtrace, and no message of its. The original is the +cause+.
+    # backtrace, and no message of its. It has no +cause+, which would keep
+    # the original's message within reach of an error reporter.
     class AuthenticatorError < StandardError
       # @param original [StandardError]
       def initialize(original)

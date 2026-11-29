@@ -7,6 +7,7 @@ require 'json'
 require_relative 'auth/context'
 require_relative 'call'
 require_relative 'errors'
+require_relative 'schema_closure'
 require_relative 'tool'
 
 class Otto
@@ -46,8 +47,9 @@ class Otto
       end
 
       # From here on the registry takes only what states how it is guarded: a
-      # declared tool with an output schema, and a resource with +scopes:+
-      # given. A hosted endpoint calls this as it is enabled.
+      # declared tool with an output schema that describes every member of
+      # its result (see {Otto::MCP::SchemaClosure}), and a resource with
+      # +scopes:+ given. A hosted endpoint calls this as it is enabled.
       #
       # @raise [ArgumentError] if anything is already registered, since it
       #   was registered without those statements
@@ -104,11 +106,11 @@ class Otto
       # @param tool [Otto::MCP::Tool] a declared tool
       # @raise [ArgumentError] if a tool with that name is already
       #   registered, or if a hosted endpoint is given a tool with no output
-      #   schema
+      #   schema or with one that leaves a place open
       def add_tool(tool)
         raise ArgumentError, "MCP tool #{tool.name} is already registered" if @tools.key?(tool.name)
-        raise ArgumentError, "MCP tool #{tool.name} on a hosted endpoint must state output_schema:" if @declarations_only && tool.output_schema.nil?
 
+        require_closed_output!(tool) if @declarations_only
         @tools[tool.name] = tool
       end
 
@@ -228,6 +230,20 @@ class Otto
       end
 
       private
+
+      # An open place in the output schema lets a handler return a member the
+      # schema does not describe, such as a key or a URL that grants access,
+      # and the result still conforms.
+      def require_closed_output!(tool)
+        raise ArgumentError, "MCP tool #{tool.name} on a hosted endpoint must state output_schema:" if tool.output_schema.nil?
+
+        open = SchemaClosure.open_places(tool.output_schema)
+        return if open.empty?
+
+        raise ArgumentError,
+              "MCP tool #{tool.name} on a hosted endpoint must describe every member of its result in output_schema: " \
+              "#{open.join('; ')}. A stated additionalProperties: true or items: true is accepted."
+      end
 
       def caller_in(env)
         auth = env && env['otto.mcp.auth']

@@ -15,6 +15,10 @@ class Otto
     class Registry
       POSITIONAL_PARAMETER_TYPES = %i[req opt rest].freeze
 
+      # Each argument violation reported to the caller is cut to this many
+      # characters. A violation can name a property the caller chose.
+      MAX_VIOLATION_CHARS = 256
+
       # Arguments to call a resource handler with: the Rack env of the MCP
       # request when the handler takes a positional argument, nothing when it
       # takes none, so zero-argument handlers keep working. Reflects on
@@ -194,18 +198,33 @@ class Otto
       # @raise [Otto::MCP::OutputValidationError] if a declared tool's return
       #   value does not conform to its output schema
       def call_tool(name, arguments, env)
+        invoke_tool(name, arguments, env).first
+      end
+
+      # {#call_tool}, and what the call ended as for the audit line.
+      #
+      # @return [Array(Hash, String)] the result or the handler's
+      #   {Otto::MCP::InputRequired}, and +"ok"+, +"tool_error"+,
+      #   +"invalid_arguments"+ or +"input_required"+
+      # @raise (see #call_tool)
+      # @api private
+      def invoke_tool(name, arguments, env)
         tool = @tools[name]
         raise ToolNotFoundError, "Tool not found: #{name}" unless tool
         raise InsufficientScopeError, tool.scopes unless tool.permits?(caller_in(env))
 
-        return text_result(tool.invoke(arguments, env)) unless tool.declared?
+        unless tool.declared?
+          result = text_result(tool.invoke(arguments, env))
+          return [result, outcome_of(result)]
+        end
 
-        violations = tool.input_violations(arguments)
-        return error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}") unless violations.empty?
+        violations = tool.input_violations(arguments).map { |violation| violation[0, MAX_VIOLATION_CHARS] }
+        return [error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}"), 'invalid_arguments'] unless violations.empty?
 
-        declared_result(tool, tool.invoke(arguments, env))
+        result = declared_result(tool, tool.invoke(arguments, env))
+        [result, outcome_of(result)]
       rescue ToolError => e
-        error_result(e.message)
+        [error_result(e.message), 'tool_error']
       end
 
       private
@@ -222,6 +241,10 @@ class Otto
       def scoped_resource?(uri)
         existing = @resources[uri]
         !existing.nil? && !existing[:scopes].empty?
+      end
+
+      def outcome_of(result)
+        result.is_a?(InputRequired) ? 'input_required' : 'ok'
       end
 
       def text_result(value)

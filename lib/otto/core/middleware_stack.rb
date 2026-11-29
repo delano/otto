@@ -125,6 +125,7 @@ class Otto
       # @api private
       MCP_MIDDLEWARE_EXECUTION_ORDER = [
         'Otto::MCP::RateLimitMiddleware',
+        'Otto::MCP::BodyLimit',
         'Otto::MCP::Auth::TokenMiddleware',
         'Otto::MCP::SchemaValidationMiddleware',
       ].freeze
@@ -134,8 +135,9 @@ class Otto
       # MCP middleware must run in this order, where "before" means "sees the
       # request first" — i.e. is the further-out wrapper:
       # 1. RateLimitMiddleware (shed excessive load early)
-      # 2. Auth middleware (validate credentials before parsing)
-      # 3. SchemaValidationMiddleware (expensive JSON schema validation last)
+      # 2. BodyLimit (read no more than the endpoint's max_body_bytes)
+      # 3. Auth middleware (validate credentials before parsing)
+      # 4. SchemaValidationMiddleware (expensive JSON schema validation last)
       #
       # This reasons over #execution_order, NOT over raw array indices. Array
       # order is the reverse of execution order (see #add_with_position), so the
@@ -146,7 +148,7 @@ class Otto
       def validate_mcp_middleware_order
         warnings = []
 
-        # 0-3 items in practice; clarity beats a single-pass micro-optimization.
+        # 0-4 items in practice; clarity beats a single-pass micro-optimization.
         mcp_middlewares = execution_order.select do |middleware|
           MCP_MIDDLEWARE_EXECUTION_ORDER.include?(middleware.to_s)
         end

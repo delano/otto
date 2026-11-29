@@ -171,24 +171,41 @@ class Otto
 
         # Tool calls are more expensive - 20 per minute by default
         tool_calls_limit = config[:tool_calls_per_minute] || 20
+        max_body_bytes   = config[:mcp_max_body_bytes]
 
         Rack::Attack.throttle(throttle_name('mcp_tool_calls', configured_endpoint),
                               limit: tool_calls_limit, period: 60) do |request|
           endpoint = mcp_endpoint_for(configured_endpoint, request.env)
-          if Otto::MCP.endpoint_path?(request.path_info, endpoint) && request.post?
-            begin
-              body = request.body.read
-              data = JSONBody.parse(body)
-              # A batch or a bare value has no method. It is refused further
-              # in, so it is not counted as a tool call here.
-              request.ip if data.is_a?(Hash) && data['method'] == 'tools/call'
-            rescue JSON::ParserError
-              nil
-            ensure
-              request.body.rewind if request.body.respond_to?(:rewind)
-            end
-          end
+          request.ip if Otto::MCP.endpoint_path?(request.path_info, endpoint) && request.post? &&
+                        tool_call?(request, max_body_bytes)
         end
+      end
+
+      # Whether the body names tools/call. This runs before authentication,
+      # so a body longer than the endpoint's max_body_bytes is not read past
+      # the limit or parsed: Otto::MCP::BodyLimit refuses it further in.
+      #
+      # @param request [Rack::Attack::Request]
+      # @param max_bytes [Integer, nil]
+      # @return [Boolean]
+      # @api private
+      def self.tool_call?(request, max_bytes)
+        return false if max_bytes && (JSONBody.declared_length(request.env) || 0) > max_bytes
+
+        input = request.body
+        return false if input.nil?
+
+        body = max_bytes ? JSONBody.read(input, max_bytes) : input.read
+        return false if body.nil?
+
+        # A batch or a bare value has no method. It is refused further in, so
+        # it is not counted as a tool call here.
+        data = JSONBody.parse(body)
+        data.is_a?(Hash) && data['method'] == 'tools/call'
+      rescue JSON::ParserError
+        false
+      ensure
+        input.rewind if input.respond_to?(:rewind)
       end
 
       # JSON-RPC formatted 429 for MCP requests; the general Otto response
@@ -239,15 +256,41 @@ class Otto
     end
 
     # Middleware for applying rate limits to MCP protocol endpoints
+    #
+    # Like the general middleware it configures Rack::Attack and passes every
+    # request on. The first request to the MCP endpoint that Rack::Attack did
+    # not see is logged once, since none of the IP limits apply to it.
     class RateLimitMiddleware < Otto::Security::RateLimitMiddleware
+      NOT_MOUNTED_WARNING = <<~MSG.gsub(/\s+/, ' ').strip.freeze
+        [MCP] Rack::Attack did not see a request to %s, so the MCP rate limits
+        per IP are not enforced. Mount Rack::Attack outside Otto
+        (use Rack::Attack in config.ru), or pass enable_rate_limiting: false.
+      MSG
+
       def initialize(app, security_config = nil)
         @app             = app
         @security_config = security_config
+        @warning         = Mutex.new
+        @warned          = false
 
         configure_mcp_rate_limiting
       end
 
+      def call(env)
+        warn_not_mounted(env) unless @warned || env['rack.attack.called']
+        @app.call(env)
+      end
+
       private
+
+      def warn_not_mounted(env)
+        configured = @security_config&.rate_limiting_config&.dig(:mcp_http_endpoint)
+        endpoint   = RateLimiter.mcp_endpoint_for(configured, env)
+        return unless Otto::MCP.endpoint_path?(env['PATH_INFO'], endpoint)
+
+        first = @warning.synchronize { !@warned && (@warned = true) }
+        Otto.logger.warn format(NOT_MOUNTED_WARNING, endpoint) if first
+      end
 
       def configure_mcp_rate_limiting
         # Get base configuration from security config

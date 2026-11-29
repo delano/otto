@@ -53,7 +53,7 @@ class Otto
     # is idempotent under either.
     #
     # The options in {EXTENDED_ALIASES} select the protocol revisions, the
-    # authenticator and the hosted profile. {.normalize} emits one of them
+    # authenticator, the hosted profile and the request guards. {.normalize} emits one of them
     # only when it was supplied, so the canonical hash for options that
     # predate them is unchanged. {Otto::MCP::OptionRules} validates their
     # values and the combinations they allow.
@@ -93,6 +93,11 @@ class Otto
                   server_info: %i[server_info mcp_server_info],
                  instructions: %i[instructions mcp_instructions],
                  cache_ttl_ms: %i[cache_ttl_ms mcp_cache_ttl_ms],
+           caller_rate_limits: %i[caller_rate_limits mcp_caller_rate_limits],
+           rate_limit_counter: %i[rate_limit_counter mcp_rate_limit_counter],
+               max_body_bytes: %i[max_body_bytes mcp_max_body_bytes],
+                        audit: %i[audit mcp_audit],
+        input_request_origins: %i[input_request_origins mcp_input_request_origins],
       }.freeze
 
       # Every canonical key and its aliases.
@@ -234,10 +239,11 @@ class Otto
       private_class_method :symbolize_keys
 
       # Every spelling of the options whose values a conflict error does not
-      # print: bearer tokens, key material, and the authenticator, whose
-      # #inspect can show what it was built with.
+      # print: bearer tokens, key material, and the callables, whose #inspect
+      # can show what they were built with.
       # @api private
-      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :request_state_secret, :authenticator).flatten.freeze
+      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :request_state_secret, :authenticator, :rate_limit_counter,
+        :audit).flatten.freeze
 
       # @api private
       def self.raise_conflict!(key, spellings)

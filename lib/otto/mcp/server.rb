@@ -9,6 +9,8 @@ require_relative 'registry'
 require_relative 'route_parser'
 require_relative 'auth/bearer'
 require_relative 'auth/token'
+require_relative 'body_limit'
+require_relative 'caller_limiter'
 require_relative 'origin_guard'
 require_relative 'request_state'
 require_relative 'schema_validation'
@@ -98,6 +100,9 @@ class Otto
 
         Validator.ensure_available! if options[:enable_validation]
         Otto::Security::RateLimiting.ensure_available! if options[:enable_rate_limiting]
+        # A hosted endpoint without a counter for its caller rate limits
+        # does not boot, so this is read before anything changes.
+        caller_limiter = CallerLimiter.for_endpoint(options, pending_cache_store(options))
 
         # Before anything else changes: a hosted endpoint must not inherit a
         # tool or resource that was registered while nothing was checked.
@@ -110,10 +115,11 @@ class Otto
         @enable_rate_limiting  = options[:enable_rate_limiting]
         @allow_unauthenticated = options[:allow_unauthenticated]
         @hosted                = options.fetch(:hosted, false)
+        @max_body_bytes        = options.fetch(:max_body_bytes, BodyLimit::DEFAULT_MAX_BYTES)
         @authenticator         = build_authenticator(options)
 
         @protected_resource_metadata = build_protected_resource_metadata(options)
-        @protocol.configure(build_settings(options))
+        @protocol.configure(build_settings(options, caller_limiter))
 
         # An endpoint that serves 2026-07-28 checks Origin, as that revision
         # requires. One that serves only 2024-11-05 checks it when
@@ -167,6 +173,7 @@ class Otto
         @otto_instance.configure_rate_limiting(
           mcp_http_endpoint: @http_endpoint,
           mcp_omit_null_id: !@protocol.settings.legacy?,
+          mcp_max_body_bytes: @max_body_bytes || nil,
           mcp_requests_per_minute: options[:requests_per_minute],
           tool_calls_per_minute: options[:tools_per_minute]
         )
@@ -178,21 +185,30 @@ class Otto
         Otto.logger.warn format(UNAUTHENTICATED_WARNING, @http_endpoint)
       end
 
+      # Otto's rate limiting gives Rack::Attack its configured cache_store
+      # when its middleware is built, which is after the endpoint is enabled.
+      def pending_cache_store(options)
+        @otto_instance.security_config.rate_limiting_config[:cache_store] if options[:enable_rate_limiting]
+      end
+
       def configure_middleware(_options)
         # Target EXECUTION order (outermost first, i.e. what a request meets in
         # turn), security-optimal:
-        #   1. Rate limiting  — shed excessive load before spending any work
-        #   2. Origin check   — one header, when the endpoint validates Origin
-        #   3. Authentication — reject anonymous callers before parsing bodies
-        #   4. Validation     — expensive JSON schema check only on requests
-        #                       that already proved themselves
+        #   1. Rate limiting:  shed excessive load before spending any work
+        #   2. Origin check:   one header, when the endpoint validates Origin
+        #   3. Body limit:     read no more than max_body_bytes
+        #   4. Authentication: reject anonymous callers before parsing bodies
+        #   5. Validation:     expensive JSON schema check only on requests
+        #                      that already proved themselves
+        # The caller rate limits run after these, in the protocol handler,
+        # once it has read the body.
         #
         # MiddlewareStack stores entries in the REVERSE of execution order
         # (#wrap folds with reduce, so a later array entry is a further-out
         # wrapper). Registration therefore runs innermost-first: validation is
-        # pinned :innermost, then auth is appended, then the origin check,
-        # then rate limiting. The previous code read the positions as
-        # execution order and produced the exact inverse — validation ran
+        # pinned :innermost, then auth is appended, then the body limit and
+        # the origin check, then rate limiting. The previous code read the
+        # positions as execution order and produced the exact inverse — validation ran
         # ahead of auth, so unauthenticated callers reached the schema
         # validator.
 
@@ -219,7 +235,14 @@ class Otto
           Otto.logger.debug '[MCP] Token authentication enabled (executes after rate limiting)' if Otto.debug
         end
 
-        # Outside authentication: the Origin check.
+        # Outside authentication: the body limit, so no caller makes the
+        # endpoint read more than max_body_bytes.
+        if @max_body_bytes
+          @otto_instance.use Otto::MCP::BodyLimit, @http_endpoint, @max_body_bytes
+          Otto.logger.debug '[MCP] Body limit enabled (executes before authentication)' if Otto.debug
+        end
+
+        # Outside the body limit: the Origin check.
         if @allowed_origins
           @otto_instance.use Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins
           Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
@@ -312,7 +335,7 @@ class Otto
         }.compact.freeze
       end
 
-      def build_settings(options)
+      def build_settings(options, caller_limiter)
         defaults = Settings.legacy
         versions = options.fetch(:protocol_versions, defaults.protocol_versions)
 
@@ -324,7 +347,10 @@ class Otto
           instructions: options[:instructions],
           cache_ttl_ms: options.fetch(:cache_ttl_ms, defaults.cache_ttl_ms),
           request_state: (build_request_state(options[:request_state_secret]) if versions.intersect?(MODERN_PROTOCOL_VERSIONS)),
-          http_endpoint: @http_endpoint
+          http_endpoint: @http_endpoint,
+          caller_limiter: caller_limiter,
+          audit: options[:audit],
+          input_request_origins: options[:input_request_origins]
         )
       end
 

@@ -29,6 +29,34 @@ class Otto
         data
       end
 
+      # Read a request body, stopping one byte past +max_bytes+. A body with
+      # no Content-Length (a chunked request) is read this way too, so it
+      # never costs more than the limit. Reads until the input ends, since
+      # an input may return fewer bytes than asked for.
+      #
+      # @param input [#read] the Rack input
+      # @param max_bytes [Integer]
+      # @return [String, nil] the body as binary, or nil when it is longer
+      #   than +max_bytes+
+      def self.read(input, max_bytes)
+        body = String.new(encoding: Encoding::BINARY)
+        while body.bytesize <= max_bytes
+          chunk = input.read(max_bytes + 1 - body.bytesize)
+          break if chunk.nil? || chunk.empty?
+
+          body << chunk.b
+        end
+        body unless body.bytesize > max_bytes
+      end
+
+      # @param env [Hash] Rack env
+      # @return [Integer, nil] the Content-Length the request declares, or
+      #   nil when it declares none that can be read
+      def self.declared_length(env)
+        length = env['CONTENT_LENGTH']
+        Integer(length, 10) if length.is_a?(String) && length.match?(/\A\d+\z/)
+      end
+
       # @api private
       def self.finite?(value)
         case value

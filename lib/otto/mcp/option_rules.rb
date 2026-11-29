@@ -4,6 +4,8 @@
 
 require 'uri'
 
+require_relative 'call'
+require_relative 'caller_limiter'
 require_relative 'origin_guard'
 require_relative 'settings'
 require_relative 'tool'
@@ -40,6 +42,11 @@ class Otto
         when :server_info then server_info(value)
         when :instructions then text(key, value)
         when :cache_ttl_ms then non_negative(key, value)
+        when :caller_rate_limits then caller_rate_limits(value)
+        when :rate_limit_counter then callable(key, value, 'key, period_seconds')
+        when :max_body_bytes then value == false ? false : positive(key, value)
+        when :audit then callable(key, value, 'entry')
+        when :input_request_origins then input_request_origins(value)
         else value
         end
       end
@@ -54,6 +61,7 @@ class Otto
         check_authenticator!(canonical)
         check_resource!(canonical)
         check_hosted!(canonical) if canonical[:hosted]
+        check_guards!(canonical)
       end
 
       def self.check_authenticator!(canonical)
@@ -93,6 +101,31 @@ class Otto
       end
       private_class_method :check_hosted!
 
+      # The caller rate limits count verified callers, so they need an
+      # authenticator, and a hosted endpoint keeps every request guard on.
+      def self.check_guards!(canonical)
+        set     = %i[caller_rate_limits rate_limit_counter].select { |key| canonical[key] }
+        orphans = canonical[:authenticator] ? [] : set
+        raise ArgumentError, "MCP #{orphans.join(' and ')} apply to an authenticator. Set authenticator: as well." unless orphans.empty?
+
+        off = canonical[:caller_rate_limits] == false && canonical.key?(:rate_limit_counter)
+        raise ArgumentError, 'MCP rate_limit_counter and caller_rate_limits: false contradict each other' if off
+
+        check_hosted_guards!(canonical) if canonical[:hosted]
+      end
+      private_class_method :check_guards!
+
+      def self.check_hosted_guards!(canonical)
+        off = %i[caller_rate_limits max_body_bytes].select { |key| canonical[key] == false }
+        raise ArgumentError, "MCP hosted: true refuses #{off.map { |key| "#{key}: false" }.join(' and ')}" unless off.empty?
+
+        plain = Array(canonical[:input_request_origins]).reject { |origin| origin.start_with?('https://') }
+        return if plain.empty?
+
+        raise ArgumentError, "MCP hosted: true sends input requests to https URLs only, got input_request_origins #{plain.join(', ')}"
+      end
+      private_class_method :check_hosted_guards!
+
       def self.protocol_versions(value)
         versions = list(:protocol_versions, value)
         unknown  = versions - SUPPORTED_PROTOCOL_VERSIONS
@@ -122,10 +155,10 @@ class Otto
       end
       private_class_method :boolean
 
-      def self.callable(key, value)
+      def self.callable(key, value, signature = 'token, env')
         return value if value.respond_to?(:call)
 
-        raise ArgumentError, "MCP #{key} must respond to #call(token, env), got #{value.class}"
+        raise ArgumentError, "MCP #{key} must respond to #call(#{signature}), got #{value.class}"
       end
       private_class_method :callable
 
@@ -141,18 +174,52 @@ class Otto
 
       # An empty Array is meaningful here: it refuses every request that has
       # an Origin header.
-      def self.origins(value)
+      def self.origins(value, key = :allowed_origins)
         entries = value.is_a?(String) ? [value] : value
         origin  = ->(entry) { entry.is_a?(String) && entry.match?(OriginGuard::ORIGIN) }
         invalid = entries.is_a?(Array) ? entries.reject(&origin) : [value]
         unless invalid.empty?
           raise ArgumentError,
-                "MCP allowed_origins entries are scheme://host[:port] with nothing after, got #{invalid.map(&:inspect).join(', ')}"
+                "MCP #{key} entries are scheme://host[:port] with nothing after, got #{invalid.map(&:inspect).join(', ')}"
         end
 
         entries.map { |entry| OriginGuard.normalize(entry).freeze }.uniq.freeze
       end
       private_class_method :origins
+
+      # The same format as allowed_origins, compared as the origin of a URL:
+      # a default port is left out. An empty Array refuses every input request.
+      def self.input_request_origins(value)
+        origins(value, :input_request_origins).map { |entry| InputRequired.origin(entry).freeze }.uniq.freeze
+      rescue URI::InvalidURIError
+        raise ArgumentError, "MCP input_request_origins entries are scheme://host[:port] with nothing after, got #{value.inspect}"
+      end
+      private_class_method :input_request_origins
+
+      # A Hash of the limits in Otto::MCP::CallerLimiter::RULES, each a
+      # positive Integer, merged over the defaults; or false.
+      def self.caller_rate_limits(value)
+        return false if value == false
+
+        limits  = value.is_a?(Hash) ? value.transform_keys { |rule| rule.to_s.to_sym } : nil
+        unknown = limits ? limits.keys - CallerLimiter::RULES : []
+        valid   = limits && unknown.empty? && limits.values.all? { |limit| limit.is_a?(Integer) && limit.positive? }
+        unless valid
+          raise ArgumentError,
+                "MCP caller_rate_limits must be false or a Hash of #{CallerLimiter::RULES.join(', ')} " \
+                "to positive Integers, got #{value.inspect}"
+        end
+
+        CallerLimiter::DEFAULTS.merge(limits).freeze
+      end
+      private_class_method :caller_rate_limits
+
+      def self.positive(key, value)
+        return value if value.is_a?(Integer) && value.positive?
+
+        raise ArgumentError, "MCP #{key} must be a positive Integer or false, got #{value.inspect}"
+      end
+      private_class_method :positive
 
       def self.secret(key, value)
         return value if value.is_a?(String) && value.bytesize >= SECRET_MIN_BYTES

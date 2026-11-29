@@ -2,6 +2,8 @@
 #
 # frozen_string_literal: true
 
+require 'json'
+
 class Otto
   module MCP
     module Auth
@@ -14,7 +16,8 @@ class Otto
       # it to enforce ownership and other per-object rules.
       #
       # Every member comes from the authenticator. Otto adds nothing from the
-      # request body.
+      # request body, and +clientInfo+ in a request's +_meta+ never reaches a
+      # Context.
       #
       # @example Returned by an authenticator
       #   Otto::MCP::Auth::Context.new(
@@ -28,7 +31,7 @@ class Otto
         # @param subject [String] stable identifier of the person or workload
         #   the token was issued for
         # @param client_id [String, nil] the OAuth client the token was issued
-        #   to
+        #   to. Otto sends an input request only to a caller that has one.
         # @param tenant [String, nil] the organization or account boundary
         # @param scopes [Array<String>, Set<String>, String] granted scopes; a
         #   String is split on spaces, as an OAuth +scope+ claim is written
@@ -65,6 +68,14 @@ class Otto
         # @return [Boolean] true when the token was issued for that endpoint
         def issued_for?(resource_uri)
           audience.include?(resource_uri)
+        end
+
+        # Identifies the caller when Otto binds a +requestState+ to it. JSON
+        # keeps the members apart whatever characters they contain.
+        #
+        # @return [String]
+        def principal_key
+          JSON.generate([issuer, subject, client_id, tenant])
         end
 
         # Leaves out +claims+, which can contain personal data.

@@ -113,8 +113,9 @@ class Otto
           Otto::MCP.endpoint_path?(env['PATH_INFO'], endpoint)
         end
 
-        # A static-token endpoint keeps the response it has always sent.
-        # An endpoint with an authenticator adds the challenge that
+        # A static-token endpoint keeps the response it has always sent,
+        # without the null id when the endpoint serves no revision that has
+        # one. An endpoint with an authenticator adds the challenge that
         # tells an OAuth client where the endpoint's metadata is and which
         # scopes to request. Its error object has no id member, and its code
         # is Otto::MCP::UNAUTHORIZED rather than one from the JSON-RPC range.
@@ -122,7 +123,7 @@ class Otto
           headers = { 'content-type' => 'application/json' }
           error   = { code: -32_000, message: 'Unauthorized', data: 'Valid token required' }
           unless auth.respond_to?(:challenge)
-            body = { jsonrpc: '2.0', id: nil, error: error }
+            body = env['otto.mcp.omit_null_id'] ? { jsonrpc: '2.0', error: error } : { jsonrpc: '2.0', id: nil, error: error }
             return [401, headers, [JSON.generate(body)]]
           end
 

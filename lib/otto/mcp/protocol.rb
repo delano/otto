@@ -6,6 +6,7 @@ require 'json'
 require 'securerandom'
 
 require_relative 'auth/bearer'
+require_relative 'call'
 require_relative 'errors'
 require_relative 'json_body'
 require_relative 'registry'
@@ -34,6 +35,16 @@ class Otto
     # naming an entity that is not registered, and 500 for handler execution
     # faults. Handler exception messages are logged, never returned: -32603
     # responses carry a fixed message.
+    #
+    # == Revisions
+    #
+    # The table above is the 2024-11-05 behavior, which this class implements
+    # and which is all an endpoint serves unless it is enabled with other
+    # +protocol_versions+. Requests under 2026-07-28 are handled by
+    # {Otto::MCP::Protocol::Modern}. An endpoint that serves both picks per
+    # request: a request that declares a 2026-07-28 or unknown version, in the
+    # MCP-Protocol-Version header or in its +_meta+, goes to Modern, and a
+    # request that declares nothing is served as 2024-11-05.
     class Protocol
       # @see Protocol for the rationale behind this mapping.
       ERROR_STATUS_MAP = {
@@ -50,8 +61,11 @@ class Otto
       # is an execution fault.
       SERVER_ERROR_RANGE = (-32_099..-32_000)
 
+      VERSION_HEADER = 'HTTP_MCP_PROTOCOL_VERSION'
+      META_VERSION   = 'io.modelcontextprotocol/protocolVersion'
       AUTH_ENV_KEY    = 'otto.mcp.auth'
       VOUCHER_ENV_KEY = 'otto.mcp.auth.voucher'
+      CALL_ENV_KEY    = 'otto.mcp.call'
 
       attr_reader :registry, :settings
 
@@ -85,6 +99,8 @@ class Otto
         rescue JSON::ParserError
           return error_response(nil, -32_700, 'Parse error', 'Invalid JSON')
         end
+
+        return Modern.new(self).call(data, env) if modern_request?(data, env)
 
         handle_legacy_request(data, env)
       end
@@ -147,6 +163,22 @@ class Otto
 
       private
 
+      # An endpoint that serves one era sends everything to it. One that
+      # serves both goes by what the request declares. A version in _meta is
+      # something only a 2026-07-28 request has, so it decides, and that
+      # handler then checks the header against it. Without one, the header decides.
+      def modern_request?(data, env)
+        return false unless @settings.modern?
+        return true unless @settings.legacy?
+
+        params = data['params'] if data.is_a?(Hash)
+        meta   = params['_meta'] if params.is_a?(Hash)
+        return true if meta.is_a?(Hash) && meta.key?(META_VERSION)
+
+        header = env[VERSION_HEADER]
+        !header.nil? && !@settings.legacy_versions.include?(header)
+      end
+
       def handle_legacy_request(data, env)
         unless valid_jsonrpc_request?(data)
           id = data['id'] if data.is_a?(Hash)
@@ -194,8 +226,8 @@ class Otto
                            protocolVersion: '2024-11-05',
           capabilities: capabilities,
           serverInfo: {
-            name: 'Otto MCP Server',
-            version: Otto::VERSION,
+            name: @settings.server_info['name'],
+            version: @settings.server_info['version'],
           },
                          })
       end
@@ -212,7 +244,8 @@ class Otto
         return error_response(data['id'], -32_602, 'Invalid params', 'Missing uri parameter') unless uri
 
         begin
-          resource = @registry.read_resource(uri, env)
+          env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
+          resource          = @registry.read_resource(uri, env)
         rescue InsufficientScopeError => e
           return insufficient_scope_response(data['id'], e, env, resource: uri)
         rescue StandardError => e
@@ -240,7 +273,9 @@ class Otto
         return error_response(data['id'], -32_602, 'Invalid params', 'Missing name parameter') unless name
 
         begin
-          result = @registry.call_tool(name, arguments, env)
+          env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
+          result            = @registry.call_tool(name, arguments, env)
+          result            = INPUT_REQUEST_UNSUPPORTED if result.is_a?(InputRequired)
           success_response(data['id'], result)
         rescue Otto::MCP::ToolNotFoundError => e
           error_response(data['id'], -32_002, 'Tool not found', e.message)
@@ -252,6 +287,14 @@ class Otto
           error_response(data['id'], -32_603, 'Internal error', 'Tool execution failed')
         end
       end
+
+      # 2024-11-05 has no way to ask the client for input in the middle of a
+      # call, so a tool that needs it reports that it cannot run here.
+      INPUT_REQUEST_UNSUPPORTED = {
+        content: [{ type: 'text', text: 'This tool needs a client that supports MCP 2026-07-28.' }],
+        isError: true,
+      }.freeze
+      private_constant :INPUT_REQUEST_UNSUPPORTED
 
       def success_response(id, result)
         body = JSON.generate({
@@ -268,6 +311,9 @@ class Otto
         error[:data] = data if data
 
         response = { jsonrpc: '2.0', id: id, error: error }
+        # 2026-07-28 has no null id. An endpoint that serves only that
+        # revision leaves the member out when the id could not be read.
+        response.delete(:id) if id.nil? && !@settings.legacy?
 
         # Map JSON-RPC error codes to HTTP status codes (see ERROR_STATUS_MAP).
         http_status = ERROR_STATUS_MAP[code] || (SERVER_ERROR_RANGE.cover?(code) ? 500 : 400)
@@ -277,3 +323,5 @@ class Otto
     end
   end
 end
+
+require_relative 'protocol/modern'

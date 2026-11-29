@@ -5,6 +5,7 @@
 require 'json'
 
 require_relative 'auth/context'
+require_relative 'call'
 require_relative 'errors'
 require_relative 'tool'
 
@@ -138,6 +139,9 @@ class Otto
         # which owns the logging (Protocol#handle_resources_read).
         handler = resource[:handler]
         content = handler.call(*self.class.resource_handler_args(handler, env, "Resource handler for #{uri}"))
+        # Only a tool can ask for input. Sending this as text would print the
+        # state the handler meant to be sealed.
+        raise InputRequestError, 'A resource handler cannot request input' if content.is_a?(InputRequired)
 
         {
           contents: [{
@@ -157,7 +161,8 @@ class Otto
       # @param name [String]
       # @param arguments [Hash]
       # @param env [Hash, nil] Rack env of the MCP request
-      # @return [Hash] the tool result
+      # @return [Hash, Otto::MCP::InputRequired] the tool result, or the
+      #   handler's request for input
       # @raise [Otto::MCP::ToolNotFoundError] if no such tool is registered
       # @raise [Otto::MCP::InsufficientScopeError] if the caller lacks a scope
       #   the tool requires
@@ -195,6 +200,8 @@ class Otto
       end
 
       def text_result(value)
+        return value if value.is_a?(InputRequired)
+
         { content: [{ type: 'text', text: value.to_s }] }
       end
 
@@ -206,7 +213,7 @@ class Otto
       # reduced to JSON types, checked, and sent both as structuredContent and
       # as its JSON text. A value that fails the check is never sent.
       def declared_result(tool, value)
-        return text_result(value) if tool.output_schema.nil?
+        return text_result(value) if value.is_a?(InputRequired) || tool.output_schema.nil?
 
         structured = JSON.parse(JSON.generate(value))
         violations = tool.output_violations(structured)

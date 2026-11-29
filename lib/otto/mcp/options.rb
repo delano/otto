@@ -52,8 +52,8 @@ class Otto
     # Both scopes accept the canonical output of {.normalize}, so normalization
     # is idempotent under either.
     #
-    # The options in {EXTENDED_ALIASES} select the authenticator.
-    # {.normalize} emits one of them
+    # The options in {EXTENDED_ALIASES} select the protocol revisions and the
+    # authenticator. {.normalize} emits one of them
     # only when it was supplied, so the canonical hash for options that
     # predate them is unchanged. {Otto::MCP::OptionRules} validates their
     # values and the combinations they allow.
@@ -82,10 +82,16 @@ class Otto
       # canonical hash unless supplied. Same alias rule as {OPTION_ALIASES}.
       # @api private
       EXTENDED_ALIASES = {
+            protocol_versions: %i[protocol_versions mcp_protocol_versions],
                 authenticator: %i[authenticator mcp_authenticator],
                  resource_uri: %i[resource_uri mcp_resource_uri],
         authorization_servers: %i[authorization_servers mcp_authorization_servers],
              scopes_supported: %i[scopes_supported mcp_scopes_supported],
+              allowed_origins: %i[allowed_origins mcp_allowed_origins],
+         request_state_secret: %i[request_state_secret mcp_request_state_secret],
+                  server_info: %i[server_info mcp_server_info],
+                 instructions: %i[instructions mcp_instructions],
+                 cache_ttl_ms: %i[cache_ttl_ms mcp_cache_ttl_ms],
       }.freeze
 
       # Every canonical key and its aliases.
@@ -227,10 +233,10 @@ class Otto
       private_class_method :symbolize_keys
 
       # Every spelling of the options whose values a conflict error does not
-      # print: bearer tokens and the authenticator, whose #inspect can show
-      # what it was built with.
+      # print: bearer tokens, key material, and the authenticator, whose
+      # #inspect can show what it was built with.
       # @api private
-      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :authenticator).flatten.freeze
+      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :request_state_secret, :authenticator).flatten.freeze
 
       # @api private
       def self.raise_conflict!(key, spellings)

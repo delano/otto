@@ -8,14 +8,20 @@ MCP is opt-in. It can invoke the handlers that you register, so require
 authentication before exposing the endpoint outside a trusted local
 environment.
 
-An endpoint serves MCP revision `2024-11-05`. The first half of this guide
-describes what Otto served before the newer options existed. The second half
-describes what the newer options add:
+An endpoint serves MCP revision `2024-11-05` unless `protocol_versions` selects
+another. The first half of this guide describes that default, which is what
+Otto served before the option existed. The second half describes what the
+newer options add:
 
 - [Declare a tool in Ruby](#declare-a-tool-in-ruby): schemas that Otto
   enforces on every call.
 - [Authenticate callers with an authenticator](#authenticate-callers-with-an-authenticator):
   a verified caller and per-tool scopes.
+- [Serve MCP 2026-07-28](#serve-mcp-2026-07-28): the revision without an
+  `initialize` handshake.
+- [Ask the person for input through a page](#ask-the-person-for-input-through-a-page):
+  a tool that sends the person to a URL instead of taking a secret through
+  the conversation.
 
 ## Before you start
 
@@ -273,6 +279,9 @@ Rack `env`. A URI can be registered this way once.
 
 ## Call the endpoint
 
+This section shows requests under `2024-11-05`. For `2026-07-28`, see
+[Serve MCP 2026-07-28](#serve-mcp-2026-07-28).
+
 Every request must be a JSON-RPC 2.0 `POST` with
 `Content-Type: application/json`. A request needs `jsonrpc`, `id`, and
 `method`; `params`, when present, must be an object. The body must be UTF-8,
@@ -342,6 +351,9 @@ unknown credentials return HTTP `401` and this JSON-RPC error:
 {"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"Unauthorized","data":"Valid token required"}}
 ```
 
+An endpoint that serves only `2026-07-28` sends the same body without the
+`id` member.
+
 Supplying `nil`, a blank string, or an otherwise empty token value raises
 `ArgumentError`. An explicit empty array means no token authentication is
 mounted, so do not use it as a way to disable access.
@@ -410,7 +422,8 @@ How Otto treats the request and the authenticator's answer:
   original is the error's `cause`. Register an error handler for
   `Otto::MCP::AuthenticatorError` to map such failures to another status.
 - `issuer:` is optional. Give it when the endpoint accepts tokens from more
-  than one authorization server: two servers can issue the same `subject`.
+  than one authorization server: two servers can issue the same `subject`,
+  and the issuer is part of what Otto binds a `requestState` to.
 - A refused request gets `401` and a `WWW-Authenticate: Bearer` challenge. The
   challenge has `error="invalid_token"` when the request sent a Bearer
   credential, names `scopes_supported` when that option is set, and names the
@@ -439,7 +452,8 @@ otto.register_mcp_tool('delete_user',
   cover.
 - `tools/call` and `resources/read` check the scopes again, whatever the lists
   returned, so naming a tool that was left out of the list does not reach its
-  handler. The check is made where the handler is invoked.
+  handler. The check is made where the handler is invoked, for both protocol
+  revisions.
 - A caller who lacks a scope gets `403` with
   `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` naming
   every scope the tool requires, and the JSON-RPC error `403` (`Forbidden`)
@@ -493,20 +507,249 @@ the application that owns the root, using
 `otto.mcp_server.protected_resource_metadata`, which returns it as a frozen
 Hash.
 
+## Serve MCP 2026-07-28
+
+`protocol_versions` selects the revisions an endpoint serves:
+
+```ruby
+otto.enable_mcp!(protocol_versions: '2026-07-28', authenticator: verifier)
+
+# or both, while clients migrate
+otto.enable_mcp!(protocol_versions: %w[2026-07-28 2024-11-05], auth_tokens: [ENV.fetch('MCP_TOKEN')])
+```
+
+Under `2026-07-28` there is no `initialize` request and no session. Every
+request states its protocol version and the client's capabilities in
+`params._meta`, and repeats the version, the method, and the tool name or
+resource URI in HTTP headers:
+
+```sh
+curl -sS -X POST http://localhost:9292/_mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/call' \
+  -H 'Mcp-Name: create_user' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"create_user","arguments":{"name":"Ada"},
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                 "io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
+
+What Otto does for a request under this revision:
+
+- **Methods.** `server/discover`, `tools/list`, `tools/call`, `resources/list`
+  and `resources/read`. Any other method, including `initialize`, gets `404`
+  and `-32601`.
+- **Metadata.** A request without the `MCP-Protocol-Version` header gets
+  `400` and `-32020`. A header that names a version the endpoint does not
+  serve gets `400` and `-32022`, with the versions it does serve in
+  `data.supported`, whatever else the request lacks. After that, an
+  `Mcp-Method` or `Mcp-Name` header that is missing or differs from the body,
+  or a header version that differs from the version in `_meta`, gets `400`
+  and `-32020`, and a `_meta` that lacks the version or the client
+  capabilities gets `400` and `-32602`. `Mcp-Name` is compared as bytes, and
+  its Base64 form must be the canonical encoding. An `Mcp-Name` with a byte
+  other than visible ASCII, space or tab gets `400` and `-32020`: a client
+  sends such a name in the Base64 form.
+- **Ids.** An error for a request whose `id` could be read returns it. An
+  endpoint that serves only `2026-07-28` leaves `id` out of an error for a
+  request whose `id` could not be read, since that revision has no null id.
+  That includes the static-token `401` and the rate limiter's `429`, unless
+  another application in the process serves `2024-11-05` at the same path.
+- **Results.** Every result has `resultType` and names the server in
+  `_meta`. Set the name and version with `server_info:`. `server/discover`
+  also returns `instructions:` when that option is set.
+- **Caching hints.** `server/discover` and the two lists return `ttlMs`
+  (`cache_ttl_ms:`, default `0`) and `cacheScope`. The scope is `private`
+  when any tool or resource requires a scope, since the list then depends on
+  the caller. `resources/read` always returns `ttlMs: 0` and
+  `cacheScope: "private"`.
+- **Errors.** An unknown tool or an unknown resource is `-32602`, where
+  `2024-11-05` uses `-32002` and `-32001`. A handler failure is `-32603` with
+  the `error_id` of the log entry in `data.error_id`.
+- **GET and DELETE** on the endpoint get `405`.
+- **Origin.** A request with an `Origin` header gets `403` unless the origin
+  is listed in `allowed_origins:`. See below.
+
+On an endpoint that serves both revisions, a request whose `_meta` states a
+protocol version is served under `2026-07-28`, and its headers must agree
+with it. Without that, the `MCP-Protocol-Version` header decides: any version
+other than `2024-11-05` selects `2026-07-28`. A request that declares
+nothing, which is how a `2024-11-05` client sends every request, is served
+under `2024-11-05`.
+
+### Origin validation
+
+The specification's
+[transport security section](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/basic/transports/streamable-http.mdx)
+says: "If the `Origin` header is present and invalid, servers **MUST** respond
+with HTTP 403 Forbidden."
+
+Otto treats an origin as valid only when it appears in `allowed_origins:`.
+Each entry is `scheme://host` with an optional port and nothing after it, and
+the comparison ignores case. The default list is empty, so a browser page
+cannot call the endpoint until its origin is listed. A request with no
+`Origin` header, which is what a non-browser client sends, is not affected.
+
+Otto does not compare `Origin` with the request's `Host`. A page that has
+rebound its hostname to the server's address sends an `Origin` that matches
+`Host`, so that comparison would admit it.
+
+The check runs on every request to an endpoint that serves `2026-07-28`,
+whichever revision the request uses. An endpoint that serves only `2024-11-05`
+runs it when `allowed_origins:` is set and otherwise checks no origin, as
+before.
+
+`allowed_origins:` decides which origins are refused. It does not make the
+endpoint usable from a browser page by itself: Otto's MCP endpoint sends no
+CORS response headers and does not answer preflight `OPTIONS` requests. Add
+those in the application if a browser client needs them.
+
+### Not implemented
+
+Otto answers every request with a single JSON object. It does not implement
+prompts, `subscriptions/listen`, streamed (SSE) responses, pagination cursors,
+client-to-server notifications, sampling, roots, MCP logging, form-mode
+elicitation or `x-mcp-header`. It declares no `listChanged` capability. A
+`cursor` on a list request gets `-32602`, because Otto never issues one.
+
+## Ask the person for input through a page
+
+A tool that needs something sensitive from the person at the MCP client, such
+as a secret to hand off, should not take it as an argument. Arguments pass
+through the client and the model. The specification's
+[elicitation page](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/client/elicitation.mdx)
+says: "Servers **MUST NOT** use form mode elicitation to request sensitive
+information such as passwords, API keys, access tokens, or payment
+credentials".
+
+Instead, the handler returns `Otto::MCP::InputRequired.url`. Otto answers the
+call with a request for the client to open a page, and the client retries the
+call when the person has responded.
+
+```ruby
+otto.register_mcp_tool('arrange_secret_delivery',
+  description: 'Hand a secret to a recipient without showing it to the assistant.',
+  input_schema: { type: 'object', properties: { recipient: { type: 'string' } }, required: ['recipient'] },
+  output_schema: {
+    type: 'object',
+    properties: { operation_id: { type: 'string' }, state: { enum: %w[awaiting_input queued] } },
+    required: %w[operation_id state],
+    additionalProperties: false,
+  },
+  scopes: ['handoff:write'],
+) do |arguments, env|
+  call = env['otto.mcp.call']
+
+  if call.retry?
+    operation = Handoffs.find(call.state.fetch('operation_id'), owner: call.auth.subject)
+    next { operation_id: operation.id, state: operation.state }
+  end
+
+  raise Otto::MCP::ToolError, 'Open your requests inbox to continue.' unless call.url_elicitation?
+
+  operation = Handoffs.open(owner: call.auth.subject, recipient: arguments.fetch('recipient'))
+  Otto::MCP::InputRequired.url('handoff',
+    url: "https://example.com/handoffs/#{operation.id}",
+    message: 'Enter the secret on example.com.',
+    state: { 'operation_id' => operation.id },
+  )
+end
+```
+
+`env['otto.mcp.call']` is an `Otto::MCP::Call`:
+
+| Member | Meaning | Source |
+| --- | --- | --- |
+| `auth` | The caller, as in `env['otto.mcp.auth']` | Verified by the authenticator |
+| `state` | The `state:` of the input request this call retries, or `nil` | Verified by Otto |
+| `retry?` | Whether `state` is present | Verified by Otto |
+| `url_elicitation?` | Whether the client says it can open a URL | Sent by the client |
+| `input_action(key)` | `"accept"`, `"decline"` or `"cancel"` for the request with that key | Sent by the client |
+| `client_capabilities`, `client_info`, `protocol_version` | What the request declared | Sent by the client |
+
+What Otto does with an input request:
+
+- **It needs a verified caller with a client ID.** The specification says:
+  "Servers **MUST** bind elicitation requests to the client and user
+  identity". On an endpoint with no authenticator there is no identity, and
+  a context without `client_id:` cannot tell one client of a person from
+  another, so in both cases Otto does not send the request. The call fails
+  with a JSON-RPC internal error and the log code `input_request_unbound`,
+  and a `requestState` presented by such a caller gets `400` and `-32602`.
+- **It needs a client that can open a URL.** When the client did not declare
+  `elicitation.url` in its capabilities, Otto answers `400` and `-32021` with
+  the missing capability in `data.requiredCapabilities`, and does not send the
+  URL. Check `call.url_elicitation?` first to offer another route, as the
+  example does.
+- **It seals the state.** Otto encrypts `state:` with AES-256-GCM and sends it
+  as `requestState`. The client returns it unchanged on the retry. Otto opens
+  it only for the same issuer, subject, client ID and tenant, calling the
+  same tool with the same arguments at the same endpoint path and resource
+  URI, within `ttl:` seconds (default 900, at most 86400). Otherwise the
+  retry gets `400` and `-32602`, and the handler does not run.
+- **It limits the state's size.** `state:` is at most 8192 bytes of JSON.
+  Keep the record in your own store and put its identifier in the state.
+- **It does not make the state single-use.** A state can be presented again
+  until it expires. The specification says: "Servers for which a given
+  `requestState` must be consumed at most once (e.g., one-time redemptions)
+  **MUST** enforce that invariant server-side." Keep that invariant in the
+  operation record, as the example does by looking the operation up.
+
+Set `request_state_secret:` to a stable value of at least 32 bytes when the
+application runs as more than one process. Without it, each process generates
+its own key and refuses states the others issued. Otto logs a warning the
+first time a process issues a state under a generated key. Give each endpoint
+its own secret: two endpoints with the same secret, endpoint path and
+resource URI are one endpoint as far as a state is concerned.
+
+Only a tool can ask for input. A resource handler that returns an input
+request fails the read with a JSON-RPC internal error.
+
+`call.retry?` is the way to tell a retry from a first call. `inputResponses`
+alone proves nothing, because any client can send it. And the specification
+says of a URL request that `"accept"` "indicates that the user has consented
+to the interaction. It does not mean that the interaction is complete." Only
+the application that serves the page knows whether the person finished, so
+the example reads the operation's state from its own record.
+
+The page is the application's. The specification places these requirements on
+the server that issues the URL:
+
+- "**MUST NOT** include sensitive information about the end-user, including
+  credentials, personally identifiable information, etc., in the URL sent to
+  the client in a URL elicitation request."
+- "**MUST NOT** provide a URL which is pre-authenticated to access a protected
+  resource, as the URL could be used to impersonate the user by a malicious
+  client."
+- "The MCP Server **MUST** verify the identity of the user who opens the URL
+  before accepting information."
+
+So the URL may locate a pending operation, and the page must still establish,
+from its own browser session, that the person who opened it is the subject
+the operation belongs to. A person other than the caller cannot be reached
+this way: the client opens the URL for whoever is using it.
+
+Under `2024-11-05` there is no way to ask for input in the middle of a call.
+A tool that returns an input request there produces a result with
+`isError: true` and the text
+`This tool needs a client that supports MCP 2026-07-28.`
+
 ## Configuration reference
 
 `enable_mcp!` accepts the canonical option names below and the listed `mcp_`
 aliases. `Otto.new` accepts both for the options down to
 `allow_unauthenticated`, and only the `mcp_` spelling for the options from
-`authenticator` down: the hash given to `Otto.new` also configures the
+`protocol_versions` down: the hash given to `Otto.new` also configures the
 rest of Otto and may contain an application's own options, so a bare
-`resource_uri:` there is not read as MCP's. When `Otto.new` enables MCP,
+`instructions:` there is not read as MCP's. When `Otto.new` enables MCP,
 such a bare name raises `ArgumentError` rather than being dropped, since a
 dropped `authenticator:` would leave the endpoint without the authentication
 it asked for. Keys may be Symbols or
 Strings. Providing two spellings of one option with different values raises
-`ArgumentError`, and the message shows `[REDACTED]` in place of tokens and
-an authenticator.
+`ArgumentError`, and the message shows `[REDACTED]` in place of tokens,
+`request_state_secret` and an authenticator.
 
 | Option | Alias | Default | Effect |
 | --- | --- | --- | --- |
@@ -517,15 +760,21 @@ an authenticator.
 | `requests_per_minute` | `mcp_requests_per_minute` | `60` | Per-client-IP limit for all MCP endpoint requests. |
 | `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20` | Additional per-client-IP limit for `tools/call`. |
 | `allow_unauthenticated` | `mcp_allow_unauthenticated` | `false` | Acknowledges an intentionally open endpoint. |
+| `protocol_versions` | `mcp_protocol_versions` | `'2024-11-05'` | String or array of the revisions to serve. |
 | `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
 | `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. |
 | `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
+| `allowed_origins` | `mcp_allowed_origins` | none | Array of origins a browser may call from. `[]` admits none. |
+| `request_state_secret` | `mcp_request_state_secret` | generated per process | String of at least 32 bytes. |
+| `server_info` | `mcp_server_info` | Otto's name and version | Hash with `name` and `version`, and optionally `title`. |
+| `instructions` | `mcp_instructions` | none | Guidance for the model, returned by `server/discover`. |
+| `cache_ttl_ms` | `mcp_cache_ttl_ms` | `0` | `ttlMs` of `server/discover` and list results. |
 
 Limits must be positive integers. Endpoint paths must be strings beginning with
 `/`; tokens must be non-blank strings; and all flags must be exactly `true` or
 `false`. Invalid values fail at boot with `ArgumentError`. So does a `nil` for
-any option from `authenticator` down: omit the option to leave it unset.
+any option from `protocol_versions` down: omit the option to leave it unset.
 
 `mcp_enabled`, `mcp_http`, and `mcp_stdio` are constructor-only gating options:
 
@@ -546,8 +795,9 @@ Rate limits use a rolling 60-second period. `tools_per_minute` is additional to
 `requests_per_minute`, not a replacement. The guards run in this order:
 
 1. Rate limiting
-2. Authentication
-3. JSON-schema validation
+2. Origin validation, when the endpoint checks origins
+3. Authentication
+4. JSON-schema validation
 
 Therefore, a malformed request without a valid token receives `401` instead of
 a validation response. Set either feature to `false` only when you accept the
@@ -582,20 +832,34 @@ body in that combined configuration.
 
 ## Errors and limits
 
+Responses that are the same under both revisions:
+
 | Situation | HTTP status and JSON-RPC code |
 | --- | --- |
 | Missing or invalid static token | `401`, `-32000` (`Unauthorized`) |
 | Missing or invalid token, with an authenticator | `401`, `401` (`Unauthorized`), and a `WWW-Authenticate` challenge |
 | Caller lacks a scope the tool or resource requires | `403`, `403` (`Forbidden`), and an `insufficient_scope` challenge |
+| `Origin` not allowed | `403`, `403` (`Forbidden`) |
 | Invalid JSON, a body that is not UTF-8 or has a number that is not finite, an invalid request envelope, HTTP method, or content type | `400`, `-32700` or `-32600` |
-| Unknown protocol method | `400`, `-32601` |
 | Invalid method parameters | `400`, `-32602` |
 | `params` that is not an object | `400`, `-32600` with `enable_validation`, otherwise `-32602` |
-| Unknown resource or tool | `404`, `-32001` or `-32002` |
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | Invalid arguments for a declared tool, or `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | MCP rate limit exceeded | `429`, `-32000` unless general Otto rate limiting overrides the response body |
+
+Responses that differ:
+
+| Situation | `2024-11-05` | `2026-07-28` |
+| --- | --- | --- |
+| Unknown protocol method | `400`, `-32601` | `404`, `-32601` |
+| Unknown tool | `404`, `-32002` | `400`, `-32602` |
+| Unknown resource | `404`, `-32001` | `400`, `-32602` |
+| Header missing or different from the body | not checked | `400`, `-32020` |
+| Client lacks a capability the call needs | not applicable | `400`, `-32021` |
+| Protocol version not served | not checked | `400`, `-32022` |
+| `requestState` not issued for this caller and call | not applicable | `400`, `-32602` |
+| `GET` or `DELETE`, on an endpoint that serves the revision | `404` | `405` |
 
 The JSON-RPC codes `401` and `403` are Otto's own. They mirror the HTTP status
 and are outside the range JSON-RPC reserves, which is where the
@@ -606,8 +870,9 @@ specification **SHOULD** be allocated outside the JSON-RPC reserved range
 `WWW-Authenticate` header. The static-token `401` and the rate limiter's `429`
 predate that policy and keep `-32000`.
 
-Otto provides HTTP transport only. It does not implement an stdio
-transport, resource subscriptions, or resource-list change notifications.
+Otto provides HTTP transport only. It does not implement an stdio transport.
+See [Not implemented](#not-implemented) for the parts of `2026-07-28` it
+leaves out.
 
 ## Specification sources
 

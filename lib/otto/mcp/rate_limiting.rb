@@ -31,6 +31,7 @@ class Otto
       DEFAULT_HTTP_ENDPOINT = '/_mcp'
 
       @endpoints       = Set.new
+      @nullable_ids    = Set.new
       @endpoints_mutex = Mutex.new
 
       class << self
@@ -46,14 +47,37 @@ class Otto
         # Rack::Attack's own.
         # @api private
         def reset_endpoints!
-          @endpoints_mutex.synchronize { @endpoints.clear }
+          @endpoints_mutex.synchronize do
+            @endpoints.clear
+            @nullable_ids.clear
+          end
         end
 
+        # @param endpoint [String, nil]
+        # @param omit_null_id [Boolean] true when the endpoint serves no
+        #   revision whose error responses have a null id
         # @api private
-        def register_endpoint(endpoint)
+        def register_endpoint(endpoint, omit_null_id: false)
           return if endpoint.nil?
 
-          @endpoints_mutex.synchronize { @endpoints << endpoint }
+          @endpoints_mutex.synchronize do
+            @endpoints << endpoint
+            @nullable_ids << endpoint unless omit_null_id
+          end
+        end
+
+        # Whether a 429 for this request leaves out the null id: only when
+        # every endpoint registered at its path serves no revision that has
+        # one. Two applications can mount MCP at one path, and an endpoint
+        # that still serves 2024-11-05 keeps the id: null its clients read.
+        # @api private
+        def omit_null_id?(request)
+          return true if request.env['otto.mcp.omit_null_id']
+
+          @endpoints_mutex.synchronize do
+            matching = @endpoints.select { |endpoint| Otto::MCP.endpoint_path?(request.path_info, endpoint) }
+            matching.any? && matching.none? { |endpoint| @nullable_ids.include?(endpoint) }
+          end
         end
       end
 
@@ -65,7 +89,7 @@ class Otto
         # class registers no responder or subscriber of its own after super.
         super
 
-        register_endpoint(config[:mcp_http_endpoint])
+        register_endpoint(config[:mcp_http_endpoint], omit_null_id: config[:mcp_omit_null_id] == true)
         configure_mcp_rules(config)
       end
 
@@ -188,6 +212,7 @@ class Otto
             },
           },
         }
+        error_response.delete(:id) if omit_null_id?(request)
         [429, headers, [JSON.generate(error_response)]]
       end
 

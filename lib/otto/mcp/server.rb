@@ -2,11 +2,15 @@
 #
 # frozen_string_literal: true
 
+require 'securerandom'
+
 require_relative 'protocol'
 require_relative 'registry'
 require_relative 'route_parser'
 require_relative 'auth/bearer'
 require_relative 'auth/token'
+require_relative 'origin_guard'
+require_relative 'request_state'
 require_relative 'schema_validation'
 require_relative 'rate_limiting'
 require_relative 'registration'
@@ -60,6 +64,15 @@ class Otto
         allow_unauthenticated: true to acknowledge this intentionally.
       MSG
 
+      # Logged the first time an endpoint issues a requestState under a key it
+      # generated for itself.
+      GENERATED_STATE_SECRET_WARNING = <<~MSG.gsub(/\s+/, ' ').strip.freeze
+        [MCP] request_state_secret is not set, so this process generated its
+        own key. A client that retries a call on another process, or after a
+        restart, will have its requestState refused. Set request_state_secret
+        to a stable value of at least 32 bytes.
+      MSG
+
       # Enable the MCP server.
       #
       # Enabling is one-shot. Each call appends a route, an endpoint-setting
@@ -95,7 +108,12 @@ class Otto
         @authenticator         = build_authenticator(options)
 
         @protected_resource_metadata = build_protected_resource_metadata(options)
-        @protocol.configure(build_settings)
+        @protocol.configure(build_settings(options))
+
+        # An endpoint that serves 2026-07-28 checks Origin, as that revision
+        # requires. One that serves only 2024-11-05 checks it when
+        # allowed_origins is set, and otherwise behaves as it always has.
+        @allowed_origins = options.fetch(:allowed_origins, []) if @protocol.settings.modern? || options.key?(:allowed_origins)
 
         apply_rate_limits(options)
 
@@ -137,6 +155,7 @@ class Otto
 
         @otto_instance.configure_rate_limiting(
           mcp_http_endpoint: @http_endpoint,
+          mcp_omit_null_id: !@protocol.settings.legacy?,
           mcp_requests_per_minute: options[:requests_per_minute],
           tool_calls_per_minute: options[:tools_per_minute]
         )
@@ -152,17 +171,19 @@ class Otto
         # Target EXECUTION order (outermost first, i.e. what a request meets in
         # turn), security-optimal:
         #   1. Rate limiting  — shed excessive load before spending any work
-        #   2. Authentication — reject anonymous callers before parsing bodies
-        #   3. Validation     — expensive JSON schema check only on requests
+        #   2. Origin check   — one header, when the endpoint validates Origin
+        #   3. Authentication — reject anonymous callers before parsing bodies
+        #   4. Validation     — expensive JSON schema check only on requests
         #                       that already proved themselves
         #
         # MiddlewareStack stores entries in the REVERSE of execution order
         # (#wrap folds with reduce, so a later array entry is a further-out
         # wrapper). Registration therefore runs innermost-first: validation is
-        # pinned :innermost, then auth is appended, then rate limiting. The
-        # previous code read the positions as execution order and produced the
-        # exact inverse — validation ran ahead of auth, so unauthenticated
-        # callers reached the schema validator.
+        # pinned :innermost, then auth is appended, then the origin check,
+        # then rate limiting. The previous code read the positions as
+        # execution order and produced the exact inverse — validation ran
+        # ahead of auth, so unauthenticated callers reached the schema
+        # validator.
 
         middleware = @otto_instance.instance_variable_get(:@middleware)
 
@@ -187,6 +208,12 @@ class Otto
           Otto.logger.debug '[MCP] Token authentication enabled (executes after rate limiting)' if Otto.debug
         end
 
+        # Outside authentication: the Origin check.
+        if @allowed_origins
+          @otto_instance.use Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins
+          Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
+        end
+
         # Outermost of the three (first to execute): rate limiting.
         if @enable_rate_limiting
           middleware.add_with_position(
@@ -205,13 +232,25 @@ class Otto
       def add_mcp_endpoint_route
         add_literal_route('POST', @http_endpoint, 'Otto::MCP::InternalHandler.handle_request')
 
+        # 2026-07-28 has no GET stream and no session to DELETE. A client of
+        # an earlier revision that tries either is told so with 405.
+        if @protocol.settings.modern?
+          %w[GET DELETE].each do |verb|
+            add_literal_route(verb, @http_endpoint, 'Otto::MCP::InternalHandler.method_not_allowed')
+          end
+        end
+
         # Ensure env carries endpoint for middlewares. Close over a local copy:
         # the proc must keep announcing the endpoint it was registered for even
         # if the ivar is ever reassigned.
-        endpoint = @http_endpoint
+        # An endpoint that serves no revision with a nullable id also tells
+        # the validation middleware, which answers before the protocol does.
+        endpoint     = @http_endpoint
+        omit_null_id = !@protocol.settings.legacy?
         @otto_instance.use proc { |app|
           lambda { |env|
             env['otto.mcp_http_endpoint'] = endpoint
+            env['otto.mcp.omit_null_id']  = true if omit_null_id
             app.call(env)
           }
         }
@@ -262,8 +301,26 @@ class Otto
         }.compact.freeze
       end
 
-      def build_settings
-        Settings.new(auth: @authenticator)
+      def build_settings(options)
+        defaults = Settings.legacy
+        versions = options.fetch(:protocol_versions, defaults.protocol_versions)
+
+        Settings.new(
+          protocol_versions: versions,
+          auth: @authenticator,
+          server_info: options.fetch(:server_info, defaults.server_info),
+          instructions: options[:instructions],
+          cache_ttl_ms: options.fetch(:cache_ttl_ms, defaults.cache_ttl_ms),
+          request_state: (build_request_state(options[:request_state_secret]) if versions.intersect?(MODERN_PROTOCOL_VERSIONS)),
+          http_endpoint: @http_endpoint
+        )
+      end
+
+      def build_request_state(secret)
+        return RequestState.new(secret) if secret
+
+        RequestState.new(SecureRandom.random_bytes(32),
+          on_first_seal: -> { Otto.logger.warn GENERATED_STATE_SECRET_WARNING })
       end
     end
 
@@ -278,6 +335,19 @@ class Otto
         res.status                   = status
         headers.each { |k, v| res[k] = v }
         res.body                     = body
+        res.finish
+      end
+
+      # GET and DELETE on an endpoint that serves 2026-07-28.
+      def self.method_not_allowed(_req, res)
+        _mcp_server, refusal = server_for_request
+        return refusal if refusal
+
+        error               = { code: -32_600, message: 'Invalid Request', data: 'Send JSON-RPC requests with POST' }
+        res.status          = 405
+        res['allow']        = 'POST'
+        res['content-type'] = 'application/json'
+        res.body            = [JSON.generate({ jsonrpc: '2.0', error: error })]
         res.finish
       end
 

@@ -1,13 +1,23 @@
 Changed
 -------
 
-- ``register_mcp_tool`` adds ``additionalProperties: false`` to an
-  ``output_schema:`` whose root type is or includes ``object`` and which
-  states neither ``additionalProperties`` nor ``unevaluatedProperties``, as it
-  does for ``input_schema:``. A handler that returns a member the root does
-  not name fails the call instead of sending the member to the client. An
-  input schema that states ``unevaluatedProperties`` at its root no longer
-  has ``additionalProperties: false`` added.
+- ``register_mcp_tool`` closes an ``output_schema:`` whose root type is or
+  includes ``object`` and which states neither ``additionalProperties`` nor
+  ``unevaluatedProperties``, as it closes ``input_schema:``. A handler that
+  returns a member the root does not name fails the call instead of sending
+  the member to the client. In both schemas, a root that takes its members
+  through ``allOf``, ``anyOf``, ``oneOf``, ``$ref``, ``$dynamicRef``,
+  ``if``, ``then``, ``else`` or ``dependentSchemas`` gets
+  ``unevaluatedProperties: false``, and any other root
+  ``additionalProperties: false``. An input root of the first kind used to
+  get ``additionalProperties: false``, which refused every member it took
+  from those keywords. An input schema that states ``unevaluatedProperties``
+  at its root no longer has ``additionalProperties: false`` added.
+
+- A ``pattern`` in a declared tool's schemas is read as an ECMA-262 regular
+  expression, so ``^`` and ``$`` match only at the start and end of the
+  value. Read as a Ruby one, ``^op_[a-z0-9]+$`` admitted a value with a URL on
+  the line after a valid identifier.
 
 - ``annotations:`` on ``register_mcp_tool`` accepts only ``title`` (a String)
   and ``readOnlyHint``, ``destructiveHint``, ``idempotentHint`` and
@@ -22,9 +32,15 @@ Security
   result could have members the schema does not describe: a subschema that
   can match an object and states neither ``additionalProperties`` nor
   ``unevaluatedProperties``, one that can match an array and states neither
-  ``items`` nor ``unevaluatedItems``, or ``true``. The message names each
-  place by its JSON pointer. A stated ``true`` for one of those keywords is
-  accepted. A schema in a dialect other than JSON Schema 2020-12 is refused.
+  ``items`` nor ``unevaluatedItems``, or ``true``. Members described under
+  ``if`` and ``contains`` are checked, since ``unevaluatedProperties`` and
+  ``unevaluatedItems`` count them as evaluated. A ``$ref`` other than ``#``,
+  ``#/$defs/<name>`` or ``#/definitions/<name>`` is refused, and so are
+  ``$anchor``, ``$dynamicAnchor``, ``$dynamicRef``, ``$recursiveRef``,
+  ``$recursiveAnchor`` and an ``$id`` below the root. The message names each
+  place by its JSON pointer. A stated ``true`` for one of the closing
+  keywords is accepted. A schema in a dialect other than JSON Schema 2020-12
+  is refused.
 
 - ``hosted: true`` refuses to boot without ``request_state_secret:``. Each
   process of a hosted endpoint generated its own key, so a client's retry

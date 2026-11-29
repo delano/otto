@@ -94,10 +94,54 @@ RSpec.describe Otto::MCP::Tool do
       expect(tool(output_schema: { anyOf: [{ type: 'string' }] }).output_schema).not_to have_key('additionalProperties')
     end
 
+    # additionalProperties sees only the properties beside it, so it would
+    # refuse every member such a root takes from elsewhere.
+    {
+      'oneOf' => [{ type: 'object', oneOf: [
+        { properties: { state: { const: 'queued' }, id: { type: 'string' } }, required: ['state'] },
+        { properties: { state: { const: 'failed' }, reason: { type: 'string' } }, required: ['state'] },
+      ] }, { 'state' => 'queued', 'id' => 'op_1' }],
+      'anyOf' => [{ type: 'object', anyOf: [{ properties: { id: { type: 'string' } } }] }, { 'id' => 'op_1' }],
+      'allOf' => [{ type: 'object', allOf: [{ properties: { id: { type: 'string' } } }] }, { 'id' => 'op_1' }],
+      '$ref' => [{ type: 'object', '$ref' => '#/$defs/out', '$defs' => { out: { properties: { id: { type: 'string' } } } } },
+                 { 'id' => 'op_1' }],
+      'if and then' => [{ type: 'object', if: true, then: { properties: { id: { type: 'string' } } } }, { 'id' => 'op_1' }],
+      'dependentSchemas' => [{ type: 'object', properties: { id: { type: 'string' } },
+                               dependentSchemas: { id: { properties: { note: { type: 'string' } } } } },
+                             { 'id' => 'op_1', 'note' => 'n' }],
+    }.each do |keyword, (schema, value)|
+      it "closes a root that takes members through #{keyword} with unevaluatedProperties" do
+        built = tool(output_schema: schema)
+
+        expect(built.output_schema).to include('unevaluatedProperties' => false).and(satisfy { |s| !s.key?('additionalProperties') })
+        expect(built.output_violations(value)).to be_empty
+        expect(built.output_violations(value.merge('receipt' => { 'k' => 1 }))).not_to be_empty
+      end
+    end
+
+    it 'closes a composed root with additionalProperties in a dialect that has no unevaluatedProperties' do
+      draft7 = { '$schema' => 'http://json-schema.org/draft-07/schema#', type: 'object', allOf: [{ properties: { id: {} } }] }
+
+      expect(tool(output_schema: draft7).output_schema['additionalProperties']).to be(false)
+    end
+
     it 'closes only the root' do
       nested = tool(output_schema: { type: 'object', properties: { meta: { type: 'object' } } }).output_schema
 
       expect(nested.dig('properties', 'meta')).to eq('type' => 'object')
+    end
+  end
+
+  describe 'the input schema of a composed root' do
+    it 'is closed with unevaluatedProperties, as the output schema is' do
+      composed = { type: 'object', oneOf: [{ properties: { operation_id: { type: 'string' } }, required: ['operation_id'] },
+                                           { properties: { recipient: { type: 'string' } }, required: ['recipient'] }] }
+      built    = tool(input_schema: composed)
+
+      expect(built.input_schema['unevaluatedProperties']).to be(false)
+      expect(built.input_schema).not_to have_key('additionalProperties')
+      expect(built.input_violations('operation_id' => 'op_1')).to be_empty
+      expect(built.input_violations('operation_id' => 'op_1', 'more' => 1)).not_to be_empty
     end
   end
 
@@ -148,6 +192,26 @@ RSpec.describe Otto::MCP::Tool do
       surplus = (1..50).to_h { |n| ["extra#{n}", n] }
 
       expect(tool.input_violations(surplus).size).to eq(described_class::MAX_REPORTED_VIOLATIONS)
+    end
+  end
+
+  # A Ruby $ matches before a newline, so a pattern read as Ruby would admit
+  # a reveal URL on the line after a valid value.
+  describe 'a pattern anchored with ^ and $' do
+    let(:anchored) { { type: 'object', properties: { id: { type: 'string', pattern: '^op_[a-z0-9]{3}$' } } } }
+
+    it 'matches the whole string in the output schema' do
+      built = tool(output_schema: anchored)
+
+      expect(built.output_violations('id' => 'op_abc')).to be_empty
+      expect(built.output_violations('id' => "op_abc\nhttps://onetime.example/secret/abc")).not_to be_empty
+    end
+
+    it 'matches the whole string in the input schema' do
+      built = tool(input_schema: anchored)
+
+      expect(built.input_violations('id' => 'op_abc')).to be_empty
+      expect(built.input_violations('id' => "op_abc\nhttps://onetime.example/secret/abc")).not_to be_empty
     end
   end
 

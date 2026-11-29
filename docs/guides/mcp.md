@@ -238,9 +238,15 @@ On every call to a declared tool:
    When the root states neither `additionalProperties` nor
    `unevaluatedProperties`, Otto adds `additionalProperties: false` and
    advertises the schema that way, so an argument the schema does not name is
-   refused. Set `additionalProperties: true` to accept other arguments. A call
-   with invalid arguments returns a tool result with `isError: true` whose
-   text names each location and rule, and never a value:
+   refused. A root that takes its members through `allOf`, `anyOf`, `oneOf`,
+   `$ref`, `$dynamicRef`, `if`, `then`, `else` or `dependentSchemas` gets
+   `unevaluatedProperties: false` instead, since `additionalProperties` sees
+   only the properties beside it and would refuse those members. In a
+   `$schema` dialect older than 2019-09, which has no `unevaluatedProperties`,
+   such a root gets `additionalProperties: false` all the same. Set
+   `additionalProperties: true` to accept other arguments. A call with invalid
+   arguments returns a tool result with `isError: true` whose text names each
+   location and rule, and never a value:
 
    ```json
    {"content":[{"type":"text","text":"Invalid arguments for tool create_user: object property at `/role` is a disallowed additional property"}],"isError":true}
@@ -255,6 +261,10 @@ On every call to a declared tool:
    `object` is closed the same way as an input schema, so a handler that
    returns a member the root does not name fails the check. Only the root is
    closed: state `additionalProperties: false` on each nested object.
+
+Otto reads a `pattern` as an ECMA-262 regular expression, in both schemas, so
+`^` and `$` match only at the start and end of the string and not beside a
+newline in it.
 
 3. **Without an `output_schema`, the return value's `to_s` is the text result.**
 
@@ -700,19 +710,59 @@ A subschema with `enum` or `const`, or with a `type` that excludes objects and
 arrays, is closed. Stating `true` for one of the four keywords above is
 accepted as a choice the schema makes.
 
-Otto checks the subschemas under `properties`, `patternProperties`,
-`additionalProperties`, `unevaluatedProperties`, `items`, `prefixItems`,
-`unevaluatedItems`, `$defs` and `definitions`. A subschema under `allOf`,
-`anyOf`, `oneOf`, `then`, `else` or `dependentSchemas` applies to the same
-value as its parent, so it need not close what the parent closes, and a parent
-with one of those keywords or a `$ref` leaves the closing to them. `if`, `not`,
-`contains` and `propertyNames` only narrow what a value may be and are not
-checked. A schema that declares a `$schema` other than JSON Schema 2020-12 is
-refused, since its keywords can mean something else.
+Which subschemas are checked, and how:
+
+- **Members and items.** The subschemas under `properties`,
+  `patternProperties`, `additionalProperties`, `unevaluatedProperties`,
+  `prefixItems`, `items`, `contains` and `unevaluatedItems` are checked on
+  their own, and so are the entries of `$defs` and `definitions`.
+- **The same value.** A subschema under `allOf`, `anyOf`, `oneOf`, `if`,
+  `then`, `else` or `dependentSchemas` applies to the same value as its
+  parent, so it need not close what the parent closes. The members it
+  describes count as evaluated for an `unevaluatedProperties` or
+  `unevaluatedItems` beside it, and are checked like any other member.
+- **Leaving the closing to others.** A subschema with `allOf`, `anyOf`,
+  `oneOf` or `$ref` need not close itself: each of its `allOf`, `anyOf` and
+  `oneOf` subschemas, and the target of its `$ref`, must close what it leaves
+  open. `if`, `then`, `else` and `dependentSchemas` do not do this for their
+  parent, since none of them applies to every value.
+- **Not checked for closing.** `not` and `propertyNames` describe no member's
+  value and mark no member as evaluated, so their subschemas are checked for
+  references only.
+
+A `$ref` must be `#`, `#/$defs/<name>` or `#/definitions/<name>`, whose
+targets are checked on their own. Any other `$ref` is refused, and so are
+`$anchor`, `$dynamicAnchor`, `$dynamicRef`, `$recursiveRef`,
+`$recursiveAnchor` and an `$id` below the root, each named by its JSON
+pointer: the target of such a reference could be a subschema that is checked
+only together with its parent, or not at all. A schema that declares a
+`$schema` other than JSON Schema 2020-12 is refused, since its keywords can
+mean something else.
+
+Because a `$defs` entry is checked on its own, a shared base that a schema
+extends with `unevaluatedProperties: false` is refused even though the schema
+as a whole is closed:
+
+```ruby
+# Refused: #/$defs/base can match an object and states neither additionalProperties nor unevaluatedProperties
+{ type: 'object', '$ref' => '#/$defs/base', properties: { b: { type: 'string' } },
+  unevaluatedProperties: false,
+  '$defs' => { base: { type: 'object', properties: { a: { type: 'string' } } } } }
+```
+
+Write the base's members inline instead, beside the ones that extend it, or
+in an `allOf` entry, which is checked with its parent:
+
+```ruby
+{ type: 'object', allOf: [{ properties: { a: { type: 'string' } } }],
+  properties: { b: { type: 'string' } }, unevaluatedProperties: false }
+```
 
 A closed schema still admits any string where a string is allowed. To keep a
-key or a URL out of a string member, give it an `enum`, a `pattern` or a
-`format`.
+key or a URL out of a string member, give it an `enum` or a `pattern`
+anchored with `^` and `$`. A `format` is no substitute: Otto's validator
+checks only the formats it knows and accepts any string for another, and a
+reveal URL is a valid `uri`.
 
 ### What remains the application's work
 

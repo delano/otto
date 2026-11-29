@@ -204,8 +204,25 @@ class Otto
         # properties it does not name.
         ROOT_CLOSERS = %w[additionalProperties unevaluatedProperties].freeze
 
+        # Keywords through which a root takes members from other subschemas.
+        # additionalProperties sees only the properties beside it, and would
+        # refuse those members, so such a root is closed with
+        # unevaluatedProperties, which sees them as evaluated.
+        COMPOSING = %w[allOf anyOf oneOf $ref $dynamicRef if then else dependentSchemas].freeze
+
+        # The dialects that have unevaluatedProperties. A root in another
+        # dialect is closed with additionalProperties, which can refuse
+        # members its composition allows but never admits one it does not.
+        UNEVALUATED_DIALECTS = %w[
+          https://json-schema.org/draft/2020-12/schema
+          https://json-schema.org/draft/2020-12/schema#
+          https://json-schema.org/draft/2019-09/schema
+          https://json-schema.org/draft/2019-09/schema#
+        ].freeze
+
         # @return [Hash] a deep-frozen, String-keyed copy whose root rejects
-        #   properties it does not name, unless it says otherwise
+        #   properties it does not name, unless it says otherwise (see
+        #   {COMPOSING})
         def self.input(schema, label)
           copy = plain(schema, label)
           raise ArgumentError, "#{label} must have type \"object\" at its root" unless copy['type'] == 'object'
@@ -222,7 +239,11 @@ class Otto
         end
 
         def self.close_root(copy)
-          copy['additionalProperties'] = false if ROOT_CLOSERS.none? { |keyword| copy.key?(keyword) }
+          return copy if ROOT_CLOSERS.any? { |keyword| copy.key?(keyword) }
+
+          composed = COMPOSING.any? { |keyword| copy.key?(keyword) }
+          unevaluated = composed && (!copy.key?('$schema') || UNEVALUATED_DIALECTS.include?(copy['$schema']))
+          copy[unevaluated ? 'unevaluatedProperties' : 'additionalProperties'] = false
           copy
         end
         private_class_method :close_root
@@ -238,10 +259,13 @@ class Otto
 
         # @return [JSONSchemer::Schema] compiled once, at registration, with
         #   every +$ref+ in it resolved, so a reference to nothing fails the
-        #   registration and not the first call that reaches it
+        #   registration and not the first call that reaches it. A +pattern+
+        #   is read as an ECMA-262 regular expression, so +^+ and +$+ match at
+        #   the start and end of the string only, and not beside a newline in
+        #   it, as they would in a Ruby one.
         def self.compile(schema, label)
           usable(label) do
-            JSONSchemer.schema(schema).tap do |compiled|
+            JSONSchemer.schema(schema, regexp_resolver: 'ecma').tap do |compiled|
               references(schema).each { |reference| compiled.ref(reference) }
               compiled.validate({}).first
             end

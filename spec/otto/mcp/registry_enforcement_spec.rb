@@ -259,6 +259,24 @@ RSpec.describe Otto::MCP::Registry do
         expect { declare('status', output_schema: { type: 'object' }) }.not_to raise_error
       end
 
+      # Tool.new turns an omitted scopes: into [], so the registry asks the
+      # tool whether scopes: was given.
+      def prebuilt(name, **definition)
+        Otto::MCP::Tool.new(name: name, description: "#{name} tool", input_schema: { type: 'object' },
+          output_schema: { type: 'object' }, handler: ->(_arguments, _env) { {} }, **definition)
+      end
+
+      it 'refuses a declared tool built with scopes: omitted' do
+        expect { registry.add_tool(prebuilt('status')) }.to raise_error(ArgumentError, 'MCP tool status on a hosted endpoint must state scopes:')
+        expect { registry.add_tool(prebuilt('status', scopes: nil)) }.to raise_error(ArgumentError, /must state scopes:/)
+        expect(registry.tool?('status')).to be(false)
+      end
+
+      it 'accepts a declared tool built with scopes: []' do
+        expect { registry.add_tool(prebuilt('status', scopes: [])) }.not_to raise_error
+        expect(registry.list_tools.map { |tool| tool[:name] }).to eq(%w[status])
+      end
+
       it 'refuses a resource with no scopes stated' do
         expect { registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { 'a' }) }
           .to raise_error(ArgumentError, /must state scopes:/)

@@ -20,12 +20,15 @@ class Otto
     # whatever their value. It is still a Hash, and the token values are
     # still an Array, a Set or a String.
     class OptionHash < Hash
-      # Option keys whose values are MCP bearer tokens, in both spellings a
-      # caller may use (see Otto::MCP::Options::OPTION_ALIASES).
+      # Option keys whose values are MCP bearer tokens, key material or the
+      # MCP authenticator, whose own #inspect can print the key it verifies
+      # with, in both spellings a caller may use (see
+      # Otto::MCP::Options::OPTION_ALIASES).
       def self.secret_keys
         @secret_keys ||= (
           Otto::MCP::Options::OPTION_ALIASES.fetch(:auth_tokens) +
-          Otto::MCP::Options::EXTENDED_ALIASES.fetch(:request_state_secret)
+          Otto::MCP::Options::EXTENDED_ALIASES.fetch(:request_state_secret) +
+          Otto::MCP::Options::EXTENDED_ALIASES.fetch(:authenticator)
         ).flat_map { |key| [key, key.to_s] }.freeze
       end
 

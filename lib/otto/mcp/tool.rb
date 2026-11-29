@@ -95,6 +95,7 @@ class Otto
         @description = text!(description, "MCP tool #{name} description")
         @handler     = handler!(handler)
         @scopes      = self.class.normalize_scopes(scopes.nil? ? [] : scopes, "MCP tool #{name}")
+        @scopes_stated = !scopes.nil?
         @annotations = annotations.nil? ? nil : annotations!(annotations)
 
         Validator.ensure_available!
@@ -108,6 +109,12 @@ class Otto
       # @return [Boolean] true when Otto enforces this tool's schemas
       def declared?
         @declared
+      end
+
+      # @return [Boolean] true when the definition gave +scopes:+, which
+      #   +scopes: []+ does and an omitted or nil +scopes:+ does not
+      def scopes_stated?
+        @scopes_stated == true
       end
 
       # @param auth [Otto::MCP::Auth::Context, nil] the verified caller

@@ -233,6 +233,21 @@ RSpec.describe Otto::MCP::Server do
       expect(mcp_request(otto, endpoint: '/a').first).to eq(401)
     end
 
+    # The route keeps its own copy of the path. The guards used to compare
+    # the caller's String, so changing it before the first request left the
+    # route served with no token check.
+    { 'Otto.new' => %i[constructor_otto mcp_endpoint], 'enable_mcp!' => %i[explicit_otto http_endpoint] }.each do |entry_point, (builder, key)|
+      it "keeps guarding the endpoint when the caller changes its path String after #{entry_point}" do
+        path = +'/api/mcp'
+        otto = send(builder, key => path, auth_tokens: [token])
+        path.replace('/elsewhere')
+
+        expect(mcp_request(otto, endpoint: '/api/mcp').first).to eq(401)
+        expect(mcp_request(otto, endpoint: '/api/mcp', headers: { 'HTTP_AUTHORIZATION' => "Bearer #{token}" }).first).to eq(200)
+        expect(otto.call(Rack::MockRequest.env_for('/elsewhere', method: 'POST', input: '{}')).first).to eq(404)
+      end
+    end
+
     # A trailing slash on the endpoint used to register a literal key the
     # router (which strips it from PATH_INFO before lookup) could never match.
     it 'serves an endpoint configured with a trailing slash' do

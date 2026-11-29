@@ -111,10 +111,12 @@ class Otto
 
       # @param tool [Otto::MCP::Tool] a declared tool
       # @raise [ArgumentError] if a tool with that name is already
-      #   registered, or if a hosted endpoint is given a tool with no output
-      #   schema or with one that leaves a place open
+      #   registered, or if a hosted endpoint is given a tool that was built
+      #   without +scopes:+, or with no output schema or one that leaves a
+      #   place open
       def add_tool(tool)
         raise ArgumentError, "MCP tool #{tool.name} is already registered" if @tools.key?(tool.name)
+        raise ArgumentError, "MCP tool #{tool.name} on a hosted endpoint must state scopes:" if @declarations_only && !tool.scopes_stated?
 
         require_closed_output!(tool) if @declarations_only
         @tools[tool.name] = tool

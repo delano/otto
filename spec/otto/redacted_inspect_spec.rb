@@ -184,6 +184,57 @@ RSpec.describe 'Secrets in #inspect output' do
     end
   end
 
+  describe 'Otto with an MCP authenticator' do
+    let(:signing_key) { 'verifier-signing-key-0123456789abcdef' }
+    let(:verifier_class) do
+      Class.new do
+        def initialize(key)
+          @signing_key = key
+        end
+
+        def call(_token, _env) = nil
+      end
+    end
+    let(:endpoint_options) do
+      { protocol_versions: '2026-07-28', resource_uri: 'https://mcp.example.com/mcp',
+        authorization_servers: ['https://auth.example.com'] }
+    end
+
+    {
+      'Otto.new(mcp_authenticator:)' => lambda { |verifier, options|
+        Otto.new(nil, mcp_http: true, mcp_rate_limiting: false, mcp_authenticator: verifier,
+                      **options.transform_keys { |key| :"mcp_#{key}" })
+      },
+      'enable_mcp!(authenticator:)' => lambda { |verifier, options|
+        Otto.new.tap { |app| app.enable_mcp!(enable_rate_limiting: false, authenticator: verifier, **options) }
+      },
+    }.each do |entry_point, build|
+      context "when enabled with #{entry_point}" do
+        let(:otto) { build.call(verifier_class.new(signing_key), endpoint_options) }
+
+        it 'keeps the verifier out of #inspect and pp of the config, the server, the options and the auth object' do
+          shown = [otto.security_config, otto.security_config.mcp_auth, otto.mcp_server, otto.option, otto]
+                  .flat_map { |object| [object.inspect, object.pretty_inspect] }
+
+          expect(otto.security_config.mcp_auth).to be_a(Otto::MCP::Auth::BearerAuth)
+          expect(shown).to all(satisfy { |text| !text.include?(signing_key) })
+        end
+
+        it 'shows the auth object verifier as redacted' do
+          expect(otto.security_config.mcp_auth.inspect).to include('@verifier=[REDACTED]')
+        end
+      end
+    end
+
+    it 'redacts both spellings of the authenticator in the option Hash' do
+      options = Otto::Core::OptionHash.build(authenticator: verifier_class.new(signing_key),
+        'mcp_authenticator' => verifier_class.new(signing_key))
+
+      expect(options.inspect).not_to include(signing_key)
+      expect(options.pretty_inspect).not_to include(signing_key)
+    end
+  end
+
   describe 'pretty_inspect (pp)' do
     it 'redacts the option Hash, including a plain token value assigned after construction' do
       otto = Otto.new(nil, mcp_auth_tokens: [mcp_token])

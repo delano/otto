@@ -198,8 +198,10 @@ class Otto
           return error_response(id, -32_600, 'Invalid Request', 'Missing jsonrpc, method, or id fields')
         end
 
-        # The method handlers read params as an object.
-        unless data['params'].nil? || data['params'].is_a?(Hash)
+        # The method handlers read params as an object. Only an omitted
+        # member means no params, so a null one is refused like any other
+        # value that is not an object.
+        if data.key?('params') && !data['params'].is_a?(Hash)
           return error_response(data['id'], -32_602, 'Invalid params', 'params must be an object')
         end
 
@@ -285,8 +287,11 @@ class Otto
         id        = data['id']
         params    = data['params'] || {}
         name      = params['name']
-        arguments = params['arguments'] || {}
+        # Only an omitted member means no arguments. A null or false one is
+        # refused like any other value that is not an object.
+        arguments = params.fetch('arguments', {})
         return [error_response(id, -32_602, 'Invalid params', 'Missing name parameter'), 'invalid_request'] unless name
+        return [error_response(id, -32_602, 'Invalid params', 'arguments must be an object'), 'invalid_request'] unless arguments.is_a?(Hash)
 
         env[CALL_ENV_KEY] = Call.new(auth: caller_in(env), protocol_version: '2024-11-05')
         result, outcome   = @registry.invoke_tool(name, arguments, env)

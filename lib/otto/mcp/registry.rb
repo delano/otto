@@ -100,8 +100,9 @@ class Otto
       # not check arguments against it, and returns the handler's value as
       # text. Use {#add_tool} for a tool whose schemas and scopes Otto enforces.
       #
-      # @raise [ArgumentError] on a hosted endpoint, or if the name belongs
-      #   to a declared tool, whose schemas and scopes it would drop
+      # @raise [ArgumentError] on a hosted endpoint, if the name belongs to a
+      #   declared tool, whose schemas and scopes it would drop, or if
+      #   +input_schema+ uses x-mcp-header (see {Otto::MCP::Tool.undeclared})
       def register_tool(name, description, input_schema, handler)
         raise ArgumentError, "MCP tool #{name} on a hosted endpoint must be declared with register_mcp_tool" if @declarations_only
         raise ArgumentError, "MCP tool #{name} is declared and cannot be replaced" if @tools[name]&.declared?

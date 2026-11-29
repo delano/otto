@@ -116,6 +116,15 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         .to raise_error(ArgumentError, /must state scopes:/)
     end
 
+    it 'refuses an output schema of false or scopes of false, which state nothing it can check' do
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: false) }
+        .to raise_error(ArgumentError, /output_schema must be a Hash/)
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, scopes: false) }
+        .to raise_error(ArgumentError, /scopes must be a String or an Array/)
+      expect { otto.register_mcp_resource('docs/a', -> { 'a' }, description: 'A', scopes: false) }
+        .to raise_error(ArgumentError, /scopes must be a String or an Array/)
+    end
+
     it 'treats a nil output schema or nil scopes as not stated' do
       expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: nil) }
         .to raise_error(ArgumentError, /must state output_schema:/)
@@ -186,6 +195,60 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         otto.register_mcp_tool('t', ->(_a, _e) { { leaked: 'x' } }, **definition)
 
         expect(call('tools/call', { 'name' => 't' })[0]).to eq(500)
+      end
+
+      # Each of these let a handler return a receipt with HTTP 200 before the
+      # walk read if and contains and refused other references.
+      secret = { 'secret_value' => 's3cr3t', 'reveal_url' => 'https://onetime.example/secret/abc' }
+      closed = ->(receipt, others = {}) { { type: 'object', additionalProperties: false, properties: { receipt: receipt } }.merge(others) }
+      {
+        'an open object in if, beside unevaluatedProperties' =>
+          [{ type: 'object', properties: { state: { enum: %w[queued] } }, if: { properties: { receipt: { type: 'object' } } },
+             unevaluatedProperties: false }, { state: 'queued', receipt: secret }],
+        'an open object in if patternProperties, beside unevaluatedProperties' =>
+          [{ type: 'object', properties: { state: { enum: %w[queued] } }, if: { patternProperties: { '^x_' => { type: 'object' } } },
+             unevaluatedProperties: false }, { state: 'queued', x_receipt: secret }],
+        'an open object in contains, beside unevaluatedItems' =>
+          [{ type: 'object', additionalProperties: false,
+             properties: { items: { type: 'array', contains: { type: 'object' }, unevaluatedItems: false } } }, { items: [secret] }],
+        'a $ref to an allOf entry' => [closed.call({ '$ref' => '#/allOf/0' }, allOf: [{}]), { receipt: secret }],
+        'a $ref to an anyOf entry of true' => [closed.call({ '$ref' => '#/anyOf/0' }, anyOf: [true, { type: 'object' }]),
+                                               { receipt: secret }],
+        'a $ref to then' => [closed.call({ '$ref' => '#/then' }, if: true, then: {}), { receipt: secret }],
+        'a $ref to a dependentSchemas entry' => [closed.call({ '$ref' => '#/dependentSchemas/x' }, dependentSchemas: { x: {} }),
+                                                 { receipt: secret }],
+        'a $ref into not' => [closed.call({ '$ref' => '#/not/not' }, not: { not: {} }), { receipt: secret }],
+        'a $ref into if' => [closed.call({ '$ref' => '#/if' }, if: { type: 'object' }), { receipt: secret }],
+        'a $ref into propertyNames' => [closed.call({ '$ref' => '#/$defs/n/propertyNames' },
+                                                    '$defs' => { n: { type: 'string', propertyNames: { maxLength: 64 } } }),
+                                        { receipt: secret }],
+        'an $anchor in an allOf entry' => [closed.call({ '$ref' => '#open' }, allOf: [{ '$anchor' => 'open' }]), { receipt: secret }],
+        'a $ref into an unknown keyword' => [closed.call({ '$ref' => '#/x-parts/open' }, 'x-parts' => { open: { type: 'object' } }),
+                                             { receipt: secret }],
+      }.each do |label, (schema, result)|
+        it "is refused with #{label}, so no such result is ever sent" do
+          expect { otto.register_mcp_tool('t', ->(_a, _e) { result }, **definition, output_schema: schema) }
+            .to raise_error(ArgumentError, /must describe every member of its result/)
+          expect(call('tools/call', { 'name' => 't' })[2].to_s).not_to include('s3cr3t')
+        end
+      end
+
+      # The root takes its members from oneOf or $ref, so Otto closes it with
+      # unevaluatedProperties, which counts those members as evaluated.
+      {
+        'oneOf' => [{ type: 'object', oneOf: [
+          { properties: { state: { const: 'queued' }, id: { type: 'string' } }, required: ['state'], additionalProperties: false },
+          { properties: { state: { const: 'failed' }, reason: { type: 'string' } }, required: ['state'], additionalProperties: false },
+        ] }, { 'state' => 'queued', 'id' => 'op_1' }],
+        '$ref' => [{ type: 'object', '$ref' => '#/$defs/out',
+                     '$defs' => { out: { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false } } },
+                   { 'id' => 'op_1' }],
+      }.each do |label, (schema, result)|
+        it "is accepted with a root that takes its members from #{label}, and its results are sent" do
+          otto.register_mcp_tool('t', ->(_a, _e) { result }, **definition, output_schema: schema)
+
+          expect(call('tools/call', { 'name' => 't' })[2].dig('result', 'structuredContent')).to eq(result)
+        end
       end
     end
 

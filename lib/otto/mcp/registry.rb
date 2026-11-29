@@ -86,7 +86,7 @@ class Otto
           description: description,
           mimeType: mime_type,
           handler: handler,
-          scopes: Tool.normalize_scopes(scopes || [], "MCP resource #{uri}"),
+          scopes: Tool.normalize_scopes(scopes.nil? ? [] : scopes, "MCP resource #{uri}"),
         }
       end
 

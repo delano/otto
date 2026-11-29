@@ -51,11 +51,16 @@ class Otto
         allocate.tap { |tool| tool.send(:initialize_undeclared, name, description, input_schema, handler) }
       end
 
-      # @param scopes [Object] value given as +scopes:+
+      # @param scopes [String, Array<String>, Set<String>] value given as
+      #   +scopes:+
       # @param label [String] names the owner in the error message
       # @return [Array<String>] frozen, without duplicates
-      # @raise [ArgumentError] unless every entry is an OAuth scope token
+      # @raise [ArgumentError] unless it is a String, an Array or a Set of
+      #   OAuth scope tokens
       def self.normalize_scopes(scopes, label)
+        listed = scopes.is_a?(String) || scopes.is_a?(Array) || scopes.is_a?(Set)
+        raise ArgumentError, "#{label} scopes must be a String or an Array of OAuth scope tokens, got #{scopes.class}" unless listed
+
         list    = scopes.is_a?(String) ? [scopes] : scopes.to_a
         invalid = list.reject { |scope| scope.is_a?(String) && scope.match?(SCOPE) }.map(&:inspect)
         raise ArgumentError, "#{label} scopes must be OAuth scope tokens, got #{invalid.join(', ')}" unless invalid.empty?
@@ -89,12 +94,12 @@ class Otto
         @title       = title&.to_s&.freeze
         @description = text!(description, "MCP tool #{name} description")
         @handler     = handler!(handler)
-        @scopes      = self.class.normalize_scopes(scopes || [], "MCP tool #{name}")
+        @scopes      = self.class.normalize_scopes(scopes.nil? ? [] : scopes, "MCP tool #{name}")
         @annotations = annotations.nil? ? nil : annotations!(annotations)
 
         Validator.ensure_available!
         @input_schema  = Schema.input(input_schema, "MCP tool #{name} input_schema")
-        @output_schema = output_schema && Schema.output(output_schema, "MCP tool #{name} output_schema")
+        @output_schema = output_schema.nil? ? nil : Schema.output(output_schema, "MCP tool #{name} output_schema")
         @input_check   = Schema.compile(@input_schema, "MCP tool #{name} input_schema")
         @output_check  = @output_schema && Schema.compile(@output_schema, "MCP tool #{name} output_schema")
         freeze
@@ -165,6 +170,9 @@ class Otto
       def annotations!(annotations)
         raise ArgumentError, "MCP tool #{name} annotations must be a Hash, got #{annotations.class}" unless annotations.is_a?(Hash)
 
+        repeated = annotations.keys.group_by(&:to_s).select { |_key, spellings| spellings.size > 1 }.keys
+        raise ArgumentError, "MCP tool #{name} annotations name #{repeated.join(', ')} more than once" unless repeated.empty?
+
         given   = annotations.transform_keys(&:to_s)
         invalid = given.reject do |key, value|
           key == 'title' ? value.is_a?(String) : ANNOTATION_HINTS.include?(key) && BOOLEANS.include?(value)
@@ -204,8 +212,26 @@ class Otto
         # properties it does not name.
         ROOT_CLOSERS = %w[additionalProperties unevaluatedProperties].freeze
 
+        # Keywords through which a root takes members from other subschemas.
+        # additionalProperties sees only the properties beside it, and would
+        # refuse those members, so such a root is closed with
+        # unevaluatedProperties, which sees them as evaluated.
+        COMPOSING = %w[allOf anyOf oneOf $ref $dynamicRef if then else dependentSchemas].freeze
+
+        # The dialects that have unevaluatedProperties. Another dialect
+        # ignores it, so a root there is closed with additionalProperties
+        # whether or not it states unevaluatedProperties. That can refuse
+        # members its composition allows, but never admits one it does not.
+        UNEVALUATED_DIALECTS = %w[
+          https://json-schema.org/draft/2020-12/schema
+          https://json-schema.org/draft/2020-12/schema#
+          https://json-schema.org/draft/2019-09/schema
+          https://json-schema.org/draft/2019-09/schema#
+        ].freeze
+
         # @return [Hash] a deep-frozen, String-keyed copy whose root rejects
-        #   properties it does not name, unless it says otherwise
+        #   properties it does not name, unless it says otherwise (see
+        #   {COMPOSING})
         def self.input(schema, label)
           copy = plain(schema, label)
           raise ArgumentError, "#{label} must have type \"object\" at its root" unless copy['type'] == 'object'
@@ -222,7 +248,12 @@ class Otto
         end
 
         def self.close_root(copy)
-          copy['additionalProperties'] = false if ROOT_CLOSERS.none? { |keyword| copy.key?(keyword) }
+          unevaluated = !copy.key?('$schema') || UNEVALUATED_DIALECTS.include?(copy['$schema'])
+          closers     = unevaluated ? ROOT_CLOSERS : %w[additionalProperties]
+          return copy if closers.any? { |keyword| copy.key?(keyword) }
+
+          composed = unevaluated && COMPOSING.any? { |keyword| copy.key?(keyword) }
+          copy[composed ? 'unevaluatedProperties' : 'additionalProperties'] = false
           copy
         end
         private_class_method :close_root
@@ -238,10 +269,13 @@ class Otto
 
         # @return [JSONSchemer::Schema] compiled once, at registration, with
         #   every +$ref+ in it resolved, so a reference to nothing fails the
-        #   registration and not the first call that reaches it
+        #   registration and not the first call that reaches it. A +pattern+
+        #   is read as an ECMA-262 regular expression, so +^+ and +$+ match at
+        #   the start and end of the string only, and not beside a newline in
+        #   it, as they would in a Ruby one.
         def self.compile(schema, label)
           usable(label) do
-            JSONSchemer.schema(schema).tap do |compiled|
+            JSONSchemer.schema(schema, regexp_resolver: 'ecma').tap do |compiled|
               references(schema).each { |reference| compiled.ref(reference) }
               compiled.validate({}).first
             end
@@ -262,7 +296,9 @@ class Otto
         def self.usable(label)
           yield
         rescue StandardError => e
-          raise ArgumentError, "#{label} cannot be used: #{e.class.name.split('::').last}"
+          # The original's message can quote a reference, which could be a
+          # URL with a password in it.
+          raise ArgumentError, "#{label} cannot be used: #{e.class.name.split('::').last}", cause: nil
         end
         private_class_method :usable
 

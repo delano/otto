@@ -34,8 +34,8 @@ class Otto
         when :protocol_versions then protocol_versions(value)
         when :hosted then boolean(key, value)
         when :authenticator then callable(key, value)
-        when :resource_uri then http_uri(key, value, fragment: false)
-        when :authorization_servers then list(key, value).map { |url| http_uri(key, url, fragment: false) }.freeze
+        when :resource_uri then http_uri(key.to_s, value)
+        when :authorization_servers then authorization_servers(value)
         when :scopes_supported then Tool.normalize_scopes(list(key, value), 'MCP scopes_supported')
         when :allowed_origins then origins(value)
         when :request_state_secret then secret(key, value)
@@ -189,15 +189,34 @@ class Otto
       end
       private_class_method :callable
 
-      def self.http_uri(key, value, fragment:)
-        uri = value.is_a?(String) ? URI.parse(value) : nil
-        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && (fragment || uri.fragment.nil?)
+      # A URL could contain a password, so the message names the option, or
+      # the entry by its index, and prints no URL.
+      def self.authorization_servers(value)
+        entries = value.is_a?(String) ? [value] : value
+        listed  = entries.is_a?(Array) && !entries.empty?
+        raise ArgumentError, "MCP authorization_servers must be a String or a non-empty Array of Strings, got #{value.class}" unless listed
 
-        raise ArgumentError, "MCP #{key} must be an absolute http or https URI without a fragment, got #{value.inspect}"
+        entries.each_with_index.map { |url, index| http_uri("authorization_servers[#{index}]", url) }.freeze
+      end
+      private_class_method :authorization_servers
+
+      # @param label [String] the option, or the entry and its index
+      def self.http_uri(label, value)
+        uri = value.is_a?(String) ? URI.parse(value) : nil
+        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && uri.fragment.nil?
+
+        raise_not_http_uri!(label, value)
       rescue URI::InvalidURIError
-        raise ArgumentError, "MCP #{key} must be an absolute http or https URI without a fragment, got #{value.inspect}"
+        raise_not_http_uri!(label, value)
       end
       private_class_method :http_uri
+
+      # Raised with no cause: a URI::InvalidURIError quotes the URL.
+      def self.raise_not_http_uri!(label, value)
+        given = value.is_a?(String) ? '' : ", got #{value.class}"
+        raise ArgumentError, "MCP #{label} must be an absolute http or https URI without a fragment#{given}", cause: nil
+      end
+      private_class_method :raise_not_http_uri!
 
       # An empty Array is meaningful here: it refuses every request that has
       # an Origin header.

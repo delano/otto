@@ -14,6 +14,8 @@ describes what the newer options add:
 
 - [Declare a tool in Ruby](#declare-a-tool-in-ruby): schemas that Otto
   enforces on every call.
+- [Authenticate callers with an authenticator](#authenticate-callers-with-an-authenticator):
+  a verified caller and per-tool scopes.
 
 ## Before you start
 
@@ -164,8 +166,8 @@ name and the handler, so these options have no effect.
 
 Use `mcp_auth_tokens` to require a token for the MCP endpoint (see
 [Authentication](#authentication)). A request that passes the token check can
-list, read, and call every registered resource and tool, so check permissions
-inside the handler of any resource or tool that needs them.
+list, read, and call every resource and tool registered from a route line, so
+check permissions inside the handler of any resource or tool that needs them.
 Both receive the Rack `env` of the MCP request: a tool handler always, a
 resource handler when it takes one argument.
 
@@ -204,6 +206,7 @@ String that names a class method, such as `'AppMCP.create_user'`. It receives
 | `description:` | yes | Shown to the client and the model. |
 | `input_schema:` | yes | JSON Schema for `arguments`. Its root `type` must be `object`. |
 | `output_schema:` | no | JSON Schema for the handler's return value. |
+| `scopes:` | no | Scopes a caller must have. See [scopes](#require-scopes-for-a-tool-or-resource). |
 | `title:` | no | Display name. |
 | `annotations:` | no | Behavior hints such as `readOnlyHint`, passed to the client unchanged. |
 
@@ -214,9 +217,10 @@ not resolve inside the schema, a `$ref` to a network address, or an
 `x-mcp-header` annotation. Otto does not fetch remote schemas and does not
 implement the `Mcp-Param-*` request headers.
 
-A declared tool cannot be replaced. A `TOOL` route line that names one raises
+A declared tool cannot be replaced, and neither can a resource that requires
+scopes. A `TOOL` or `MCP` route line that names one raises
 `Otto::RouteDefinitionError` and stops the boot, so a later registration
-cannot drop the schemas of an earlier one.
+cannot drop the schemas or scopes of an earlier one.
 
 On every call to a declared tool:
 
@@ -263,8 +267,8 @@ otto.register_mcp_resource('policy/retention', description: 'Retention policy') 
 end
 ```
 
-It accepts `name:` (default: the last segment of the URI) and `mime_type:`
-(default: `text/plain`). The handler takes no argument or the
+It accepts `name:` (default: the last segment of the URI), `mime_type:`
+(default: `text/plain`) and `scopes:`. The handler takes no argument or the
 Rack `env`. A URI can be registered this way once.
 
 ## Call the endpoint
@@ -325,6 +329,11 @@ curl -sS -X POST http://localhost:9292/_mcp \
 
 ## Authentication
 
+An endpoint authenticates in one of two ways: with static tokens
+(`auth_tokens:`), described here, or with an
+[authenticator](#authenticate-callers-with-an-authenticator). Setting both
+raises `ArgumentError`.
+
 `auth_tokens:` accepts a string or an array of strings. The endpoint accepts a
 request when the token matches any configured token. Missing, malformed, or
 unknown credentials return HTTP `401` and this JSON-RPC error:
@@ -337,6 +346,11 @@ Supplying `nil`, a blank string, or an otherwise empty token value raises
 `ArgumentError`. An explicit empty array means no token authentication is
 mounted, so do not use it as a way to disable access.
 
+A static token identifies no one. Anyone with a token can list, read and
+call everything, and a tool or resource cannot require scopes on such an
+endpoint: registering one raises `ArgumentError`, because no caller could ever
+satisfy it.
+
 For a deliberate localhost-only endpoint, omit `auth_tokens:` and acknowledge
 that choice explicitly:
 
@@ -348,11 +362,151 @@ This option only suppresses Otto's unauthenticated-endpoint warning; it does
 not add or remove authentication. An open endpoint lets any caller list and
 invoke every registered MCP resource and tool.
 
+### Authenticate callers with an authenticator
+
+An authenticator tells Otto who is calling. It is any object that responds to
+`call(token, env)`. Otto reads the bearer token from the request and passes it
+in. The authenticator verifies the token and returns an
+`Otto::MCP::Auth::Context` for a token it accepts, or `nil` for one it rejects.
+
+```ruby
+verifier = lambda do |token, _env|
+  verified = AccessTokens.verify(token) # your code: signature, expiry, issuer, revocation
+  next nil unless verified
+
+  Otto::MCP::Auth::Context.new(
+    subject: verified['sub'],        # required: who the token was issued for
+    client_id: verified['client_id'],
+    tenant: verified['org'],
+    scopes: verified['scope'],       # 'a b', or an Array
+    audience: verified['aud'],       # every resource the token was issued for
+    issuer: verified['iss'],         # needed when more than one server issues tokens
+  )
+end
+
+otto.enable_mcp!(authenticator: verifier)
+```
+
+How Otto treats the request and the authenticator's answer:
+
+- Otto takes the token from `Authorization: Bearer <token>` and from nowhere
+  else. It does not read `X-MCP-Token` or a query parameter. The scheme is
+  matched without regard to case. A header that is missing, uses another
+  scheme, is malformed, or has a token longer than 4096 bytes is refused
+  without calling the authenticator.
+- A returned `Context` is stored in `env['otto.mcp.auth']`. Any value already
+  under that key is removed first. The protocol handler uses a context only
+  when its own authenticator produced it on this request, so a context cannot
+  arrive from an outer application, from another endpoint, or on a request
+  that did not pass the authentication middleware. An endpoint with no
+  authenticator discards the key.
+- A return value other than a `Context`, `nil` or `false` raises `TypeError`.
+  When the authenticator raises, Otto raises `Otto::MCP::AuthenticatorError`
+  in its place. Both are answered with `500`: an outage in the token store is
+  never reported as a refusal or as a success.
+- `Otto::MCP::AuthenticatorError` has the class and backtrace of the original
+  exception and not its message. An authenticator works with the token, and
+  its exceptions can quote it, so the message is kept out of the log. The
+  original is the error's `cause`. Register an error handler for
+  `Otto::MCP::AuthenticatorError` to map such failures to another status.
+- `issuer:` is optional. Give it when the endpoint accepts tokens from more
+  than one authorization server: two servers can issue the same `subject`.
+- A refused request gets `401` and a `WWW-Authenticate: Bearer` challenge. The
+  challenge has `error="invalid_token"` when the request sent a Bearer
+  credential, names `scopes_supported` when that option is set, and names the
+  metadata document when `resource_uri` is set. No part of the request is
+  echoed in it.
+- Otto does not log or store the token.
+
+An authenticator passed to `Otto.new` as `mcp_authenticator:` is frozen with
+the rest of the options at the first request, as authentication strategies
+are. Give it no state that it changes afterwards, or pass it to `enable_mcp!`.
+
+### Require scopes for a tool or resource
+
+`scopes:` on `register_mcp_tool` or `register_mcp_resource` lists the scopes a
+caller must have. Each is an OAuth scope token.
+
+```ruby
+otto.register_mcp_tool('delete_user',
+  description: 'Delete a user account.',
+  input_schema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] },
+  scopes: ['users:write'],
+) { |arguments, env| Users.delete(arguments.fetch('id'), by: env['otto.mcp.auth'].subject) }
+```
+
+- `tools/list` and `resources/list` return only what the caller's scopes
+  cover.
+- `tools/call` and `resources/read` check the scopes again, whatever the lists
+  returned, so naming a tool that was left out of the list does not reach its
+  handler. The check is made where the handler is invoked.
+- A caller who lacks a scope gets `403` with
+  `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` naming
+  every scope the tool requires, and the JSON-RPC error `403` (`Forbidden`)
+  with the same list in `data.requiredScopes`. Otto logs the refusal with the
+  tool name and the client ID.
+- A tool or resource with no scopes is available to every caller the endpoint
+  admits.
+
+Scopes say which callers may use a tool at all. Whether this caller may act on
+this object is for the handler to decide, as in Otto's
+[two-layer authorization](authentication.md): read the caller from
+`env['otto.mcp.auth']` and check ownership before acting.
+
+### Tokens issued for this endpoint
+
+The specification's
+[token handling section](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/basic/authorization/index.mdx)
+says: "MCP servers **MUST** validate that access tokens were issued
+specifically for them as the intended audience".
+
+When `resource_uri:` is set, Otto refuses any `Context` whose `audience` does
+not include that URI, compared as an exact string, and logs
+`MCP token not issued for this endpoint`. The authenticator must therefore
+report the audience it verified. A token your authorization server issued for
+another API is refused even though the authenticator accepted it.
+
+Otto does not verify tokens. Signature, expiry, issuer and revocation are the
+authenticator's work, and Otto calls it on every request, so a revoked token
+stops working as soon as the authenticator says so.
+
+### Protected resource metadata
+
+With `resource_uri:` and `authorization_servers:` set, Otto builds the OAuth
+protected resource metadata document (RFC 9728) that tells a client which
+authorization servers issue tokens for the endpoint:
+
+```json
+{"resource":"https://mcp.example.com/mcp","authorization_servers":["https://auth.example.com"],"scopes_supported":["handoff:read"],"bearer_methods_supported":["header"]}
+```
+
+A `401` or `403` challenge names the document's URL, which is the well-known
+path inserted before the path of `resource_uri`:
+`https://mcp.example.com/.well-known/oauth-protected-resource/mcp`.
+
+Otto serves the document, without authentication, at
+`/.well-known/oauth-protected-resource` followed by the endpoint path. That is
+the URL above when the application is mounted at the root of its origin and
+the endpoint path equals the path of `resource_uri`. An application mounted
+under a path prefix cannot serve a path at the root. Serve the document from
+the application that owns the root, using
+`otto.mcp_server.protected_resource_metadata`, which returns it as a frozen
+Hash.
+
 ## Configuration reference
 
-Both enablement forms accept the canonical option names below and the listed
-`mcp_` aliases. Keys may be Symbols or Strings. Providing two spellings of one
-option with different values raises `ArgumentError`.
+`enable_mcp!` accepts the canonical option names below and the listed `mcp_`
+aliases. `Otto.new` accepts both for the options down to
+`allow_unauthenticated`, and only the `mcp_` spelling for the options from
+`authenticator` down: the hash given to `Otto.new` also configures the
+rest of Otto and may contain an application's own options, so a bare
+`resource_uri:` there is not read as MCP's. When `Otto.new` enables MCP,
+such a bare name raises `ArgumentError` rather than being dropped, since a
+dropped `authenticator:` would leave the endpoint without the authentication
+it asked for. Keys may be Symbols or
+Strings. Providing two spellings of one option with different values raises
+`ArgumentError`, and the message shows `[REDACTED]` in place of tokens and
+an authenticator.
 
 | Option | Alias | Default | Effect |
 | --- | --- | --- | --- |
@@ -363,10 +517,15 @@ option with different values raises `ArgumentError`.
 | `requests_per_minute` | `mcp_requests_per_minute` | `60` | Per-client-IP limit for all MCP endpoint requests. |
 | `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20` | Additional per-client-IP limit for `tools/call`. |
 | `allow_unauthenticated` | `mcp_allow_unauthenticated` | `false` | Acknowledges an intentionally open endpoint. |
+| `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
+| `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. |
+| `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. |
+| `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |
 
 Limits must be positive integers. Endpoint paths must be strings beginning with
 `/`; tokens must be non-blank strings; and all flags must be exactly `true` or
-`false`. Invalid values fail at boot with `ArgumentError`.
+`false`. Invalid values fail at boot with `ArgumentError`. So does a `nil` for
+any option from `authenticator` down: omit the option to leave it unset.
 
 `mcp_enabled`, `mcp_http`, and `mcp_stdio` are constructor-only gating options:
 
@@ -387,7 +546,7 @@ Rate limits use a rolling 60-second period. `tools_per_minute` is additional to
 `requests_per_minute`, not a replacement. The guards run in this order:
 
 1. Rate limiting
-2. Token authentication
+2. Authentication
 3. JSON-schema validation
 
 Therefore, a malformed request without a valid token receives `401` instead of
@@ -414,8 +573,8 @@ end
 the same process get independent MCP counters when their endpoint paths differ.
 Applications that share the same endpoint path also share its throttle
 configuration and counters; use distinct endpoint paths when isolation matters.
-Tools, resources and tokens are never shared: each request is dispatched to
-the MCP server of the Otto application that routed it.
+Tools, resources, authenticators and tokens are never shared: each request is
+dispatched to the MCP server of the Otto application that routed it.
 
 If general Otto rate limiting is also enabled, its `Rack::Attack` responder
 replaces MCP's JSON-RPC-specific `429` response. Do not rely on the MCP error
@@ -425,15 +584,37 @@ body in that combined configuration.
 
 | Situation | HTTP status and JSON-RPC code |
 | --- | --- |
-| Missing or invalid bearer token | `401`, `-32000` (`Unauthorized`) |
+| Missing or invalid static token | `401`, `-32000` (`Unauthorized`) |
+| Missing or invalid token, with an authenticator | `401`, `401` (`Unauthorized`), and a `WWW-Authenticate` challenge |
+| Caller lacks a scope the tool or resource requires | `403`, `403` (`Forbidden`), and an `insufficient_scope` challenge |
 | Invalid JSON, a body that is not UTF-8 or has a number that is not finite, an invalid request envelope, HTTP method, or content type | `400`, `-32700` or `-32600` |
 | Unknown protocol method | `400`, `-32601` |
 | Invalid method parameters | `400`, `-32602` |
 | `params` that is not an object | `400`, `-32600` with `enable_validation`, otherwise `-32602` |
 | Unknown resource or tool | `404`, `-32001` or `-32002` |
+| The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | Invalid arguments for a declared tool, or `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | MCP rate limit exceeded | `429`, `-32000` unless general Otto rate limiting overrides the response body |
 
+The JSON-RPC codes `401` and `403` are Otto's own. They mirror the HTTP status
+and are outside the range JSON-RPC reserves, which is where the
+[specification's error code policy](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28/basic/index.mdx)
+asks for new codes: "New error codes for purposes not defined by this
+specification **SHOULD** be allocated outside the JSON-RPC reserved range
+(`-32768` to `-32000`)". A client acts on the HTTP status and the
+`WWW-Authenticate` header. The static-token `401` and the rate limiter's `429`
+predate that policy and keep `-32000`.
+
 Otto provides HTTP transport only. It does not implement an stdio
 transport, resource subscriptions, or resource-list change notifications.
+
+## Specification sources
+
+Statements in this guide about what MCP requires quote revision `2026-07-28`
+of the specification as published in the
+[modelcontextprotocol repository](https://github.com/modelcontextprotocol/modelcontextprotocol/tree/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/docs/specification/2026-07-28)
+at commit `bd5bc16`. The specification names its
+[TypeScript schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/bd5bc16fb0b4eee9e0a1994ffaa1d67f213865ac/schema/2026-07-28/schema.ts)
+as the source of truth for protocol messages. Everything else in this guide
+describes what Otto does.

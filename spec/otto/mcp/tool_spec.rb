@@ -22,12 +22,13 @@ RSpec.describe Otto::MCP::Tool do
 
   describe 'a declared tool' do
     it 'is frozen, with frozen String-keyed schemas' do
-      built = tool(output_schema: output_schema)
+      built = tool(output_schema: output_schema, scopes: %w[handoff:read])
 
       expect(built).to be_frozen
       expect(built.input_schema).to be_frozen
       expect(built.input_schema['properties']).to be_frozen
       expect(built.input_schema.dig('properties', 'operation_id', 'type')).to eq('string')
+      expect(built.scopes).to eq(%w[handoff:read]).and be_frozen
     end
 
     it 'does not share the schema it was given' do
@@ -49,8 +50,9 @@ RSpec.describe Otto::MCP::Tool do
       expect(tool(input_schema: open_schema).input_violations('operation_id' => 'a', 'more' => 1)).to be_empty
     end
 
-    it 'lists what a client needs and nothing about the handler' do
-      built = tool(output_schema: output_schema, title: 'Delivery status', annotations: { readOnlyHint: true })
+    it 'lists what a client needs and nothing about the handler or scopes' do
+      built = tool(output_schema: output_schema, scopes: %w[handoff:read], title: 'Delivery status',
+                   annotations: { readOnlyHint: true })
 
       expect(built.listing.keys).to eq(%i[name title description inputSchema outputSchema annotations])
       expect(built.listing[:annotations]).to eq('readOnlyHint' => true)
@@ -97,6 +99,21 @@ RSpec.describe Otto::MCP::Tool do
     end
   end
 
+  describe '#permits?' do
+    let(:reader) { Otto::MCP::Auth::Context.new(subject: 'cust_1', scopes: %w[handoff:read]) }
+
+    it 'admits anyone to a tool with no scopes' do
+      expect(tool.permits?(nil)).to be(true)
+      expect(tool(scopes: []).permits?(nil)).to be(true)
+    end
+
+    it 'admits only a caller who has every scope' do
+      expect(tool(scopes: %w[handoff:read]).permits?(reader)).to be(true)
+      expect(tool(scopes: %w[handoff:read handoff:write]).permits?(reader)).to be(false)
+      expect(tool(scopes: %w[handoff:read]).permits?(nil)).to be(false)
+    end
+  end
+
   describe '#invoke' do
     it 'calls a callable with the arguments and the env' do
       built = tool(handler: ->(arguments, env) { [arguments, env] })
@@ -135,6 +152,9 @@ RSpec.describe Otto::MCP::Tool do
         { input_schema: { type: 'object', properties: { region: { type: 'string', 'x-mcp-header' => 'Region' } } } },
         /x-mcp-header, which Otto does not support/,
       ],
+      'a scope with a space' => [{ scopes: ['handoff read'] }, /scopes must be OAuth scope tokens/],
+      'a scope with a quote' => [{ scopes: ['hand"off'] }, /scopes must be OAuth scope tokens/],
+      'a non-String scope' => [{ scopes: [:admin] }, /scopes must be OAuth scope tokens/],
     }.each do |label, (overrides, message)|
       it "refuses #{label}" do
         expect { tool(**overrides) }.to raise_error(ArgumentError, message)
@@ -177,8 +197,10 @@ RSpec.describe Otto::MCP::Tool do
       expect(legacy.listing[:inputSchema]).to be(schema)
     end
 
-    it 'is not declared' do
+    it 'is not declared, has no scopes and admits anyone' do
       expect(legacy).not_to be_declared
+      expect(legacy.scopes).to be_empty
+      expect(legacy.permits?(nil)).to be(true)
     end
 
     it 'does not need json_schemer' do

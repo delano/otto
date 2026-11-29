@@ -126,6 +126,14 @@ RSpec.describe Otto::MCP::Options do
       end
     end
 
+    it 'does not print two disagreeing authenticators' do
+      first  = Struct.new(:key).new('verifier-key-AAAA')
+      second = Struct.new(:key).new('verifier-key-BBBB')
+
+      expect { described_class.normalize(authenticator: first, mcp_authenticator: second) }
+        .to raise_error(ArgumentError) { |error| expect(error.message).not_to include('verifier-key') }
+    end
+
     it 'applies every String-keyed option, not just auth_tokens' do
       normalized = norm('http_endpoint' => '/api/mcp', 'requests_per_minute' => 5, 'enable_validation' => false)
       expect(normalized).to eq(defaults.merge(http_endpoint: '/api/mcp', requests_per_minute: 5,

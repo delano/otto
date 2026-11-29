@@ -5,17 +5,21 @@
 require 'spec_helper'
 
 # What the registry checks on every call, whichever protocol revision the
-# request arrived under: what is passed in, what comes back.
+# request arrived under: who is calling, what is passed in, what comes back.
 RSpec.describe Otto::MCP::Registry do
   subject(:registry) { described_class.new }
 
+  let(:reader) { Otto::MCP::Auth::Context.new(subject: 'cust_1', scopes: %w[handoff:read]) }
+  let(:writer) { Otto::MCP::Auth::Context.new(subject: 'cust_2', scopes: %w[handoff:read handoff:write]) }
   let(:invocations) { [] }
 
-  def env_for
-    mock_rack_env(method: 'POST', path: '/mcp')
+  def env_for(auth = nil)
+    env = mock_rack_env(method: 'POST', path: '/mcp')
+    env['otto.mcp.auth'] = auth if auth
+    env
   end
 
-  def declare(name, output_schema: nil, input_schema: nil, &handler)
+  def declare(name, scopes: [], output_schema: nil, input_schema: nil, &handler)
     handler ||= lambda { |arguments, _env|
       invocations << arguments
       { 'state' => 'queued' }
@@ -23,8 +27,58 @@ RSpec.describe Otto::MCP::Registry do
     registry.add_tool(Otto::MCP::Tool.new(
                         name: name, handler: handler, description: "#{name} tool",
                         input_schema: input_schema || { type: 'object', properties: { operation_id: { type: 'string' } } },
-                        output_schema: output_schema
+                        output_schema: output_schema, scopes: scopes
                       ))
+  end
+
+  describe 'who may list a tool' do
+    before do
+      declare('open')
+      declare('read', scopes: %w[handoff:read])
+      declare('write', scopes: %w[handoff:write])
+      registry.register_tool('legacy', 'Legacy', { type: 'object' }, 'TestMCPTool.echo')
+    end
+
+    it 'shows an unauthenticated caller only the tools with no scopes' do
+      expect(registry.list_tools.map { |tool| tool[:name] }).to eq(%w[open legacy])
+    end
+
+    it 'shows a caller the tools its scopes cover, in registration order' do
+      expect(registry.list_tools(reader).map { |tool| tool[:name] }).to eq(%w[open read legacy])
+      expect(registry.list_tools(writer).map { |tool| tool[:name] }).to eq(%w[open read write legacy])
+    end
+  end
+
+  describe 'who may call a tool' do
+    before { declare('write', scopes: %w[handoff:write]) }
+
+    it 'runs the handler for a caller who has the scopes' do
+      registry.call_tool('write', { 'operation_id' => 'op_1' }, env_for(writer))
+
+      expect(invocations).to eq([{ 'operation_id' => 'op_1' }])
+    end
+
+    it 'refuses a caller who lacks a scope, before the handler runs' do
+      expect { registry.call_tool('write', {}, env_for(reader)) }
+        .to raise_error(Otto::MCP::InsufficientScopeError) { |error| expect(error.required_scopes).to eq(%w[handoff:write]) }
+      expect(invocations).to be_empty
+    end
+
+    it 'refuses an unauthenticated caller' do
+      expect { registry.call_tool('write', {}, env_for) }.to raise_error(Otto::MCP::InsufficientScopeError)
+      expect { registry.call_tool('write', {}, nil) }.to raise_error(Otto::MCP::InsufficientScopeError)
+    end
+
+    it 'ignores a caller that is not a verified context' do
+      forged = env_for
+      forged['otto.mcp.auth'] = { 'scopes' => %w[handoff:write] }
+
+      expect { registry.call_tool('write', {}, forged) }.to raise_error(Otto::MCP::InsufficientScopeError)
+    end
+
+    it 'reports an unknown tool as not found whatever scopes the caller has' do
+      expect { registry.call_tool('nope', {}, env_for(reader)) }.to raise_error(Otto::MCP::ToolNotFoundError)
+    end
   end
 
   describe 'arguments of a declared tool' do
@@ -114,6 +168,33 @@ RSpec.describe Otto::MCP::Registry do
     end
   end
 
+  describe 'resources with scopes' do
+    before do
+      registry.register_resource('docs/public', 'public', 'Public', 'text/plain', -> { 'open' })
+      registry.register_resource('docs/private', 'private', 'Private', 'text/plain', -> { 'closed' }, scopes: %w[handoff:read])
+    end
+
+    it 'lists a resource only for a caller its scopes cover' do
+      expect(registry.list_resources.map { |resource| resource[:uri] }).to eq(%w[docs/public])
+      expect(registry.list_resources(reader).map { |resource| resource[:uri] }).to eq(%w[docs/public docs/private])
+    end
+
+    it 'does not put the scopes or the handler in the listing' do
+      expect(registry.list_resources(reader).flat_map(&:keys).uniq).to eq(%i[uri name description mimeType])
+    end
+
+    it 'reads a scoped resource only for a caller who has the scopes' do
+      expect(registry.read_resource('docs/private', env_for(reader)).dig(:contents, 0, :text)).to eq('closed')
+      expect { registry.read_resource('docs/private', env_for) }.to raise_error(Otto::MCP::InsufficientScopeError)
+      expect { registry.read_resource('docs/private') }.to raise_error(Otto::MCP::InsufficientScopeError)
+    end
+
+    it 'refuses scopes that are not scope tokens' do
+      expect { registry.register_resource('x', 'x', 'X', 'text/plain', -> { '' }, scopes: ['a b']) }
+        .to raise_error(ArgumentError, /scopes must be OAuth scope tokens/)
+    end
+  end
+
   describe '#add_tool' do
     it 'refuses a name that is already registered' do
       declare('status')
@@ -122,28 +203,46 @@ RSpec.describe Otto::MCP::Registry do
     end
   end
 
-  describe 'an unknown tool' do
-    it 'is reported as not found' do
-      expect { registry.call_tool('nope', {}, env_for) }.to raise_error(Otto::MCP::ToolNotFoundError)
-    end
-  end
-
   # A later registration under the same name must not be able to drop the
-  # schemas of an earlier one.
+  # scopes or schemas of an earlier one.
   describe 'replacing a guarded entry' do
     it 'refuses to replace a declared tool with an undeclared one' do
-      declare('wipe')
+      declare('wipe', scopes: %w[handoff:write])
 
       expect { registry.register_tool('wipe', 'Wipe', {}, 'TestMCPTool.echo') }
         .to raise_error(ArgumentError, 'MCP tool wipe is declared and cannot be replaced')
-      expect(registry.call_tool('wipe', { 'operation_id' => 1 }, env_for)[:isError]).to be(true)
+      expect { registry.call_tool('wipe', {}, env_for(reader)) }.to raise_error(Otto::MCP::InsufficientScopeError)
     end
 
-    it 'still lets an undeclared tool or a resource be registered again, as before' do
+    it 'refuses to replace a resource that requires scopes' do
+      registry.register_resource('docs/private', 'private', 'Private', 'text/plain', -> { 'closed' }, scopes: %w[handoff:read])
+
+      expect { registry.register_resource('docs/private', 'private', 'Private', 'text/plain', -> { 'open' }) }
+        .to raise_error(ArgumentError, 'MCP resource docs/private requires scopes and cannot be replaced')
+      expect { registry.read_resource('docs/private', env_for) }.to raise_error(Otto::MCP::InsufficientScopeError)
+    end
+
+    it 'still lets an undeclared tool or an unscoped resource be registered again, as before' do
       2.times { registry.register_tool('legacy', 'Legacy', {}, 'TestMCPTool.echo') }
       2.times { |n| registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { n.to_s }) }
 
       expect(registry.read_resource('docs/a').dig(:contents, 0, :text)).to eq('1')
+    end
+  end
+
+  describe '#scoped?' do
+    it 'is false until a tool or a resource requires a scope' do
+      declare('open')
+      expect(registry).not_to be_scoped
+
+      registry.register_resource('r', 'r', 'R', 'text/plain', -> { '' }, scopes: %w[handoff:read])
+      expect(registry).to be_scoped
+    end
+
+    it 'is true when a tool requires a scope' do
+      declare('read', scopes: %w[handoff:read])
+
+      expect(registry).to be_scoped
     end
   end
 

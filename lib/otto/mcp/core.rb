@@ -31,6 +31,14 @@ class Otto
       # @option options [Boolean] :enable_rate_limiting Enable rate limiting (default: true)
       # @option options [Integer] :requests_per_minute MCP endpoint limit (default: 60)
       # @option options [Integer] :tools_per_minute tools/call limit (default: 20)
+      # @option options [#call] :authenticator takes (token, env) and returns
+      #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise
+      # @option options [String] :resource_uri Canonical URI of this endpoint;
+      #   a token must have been issued for it
+      # @option options [Array<String>] :authorization_servers Issuers of the
+      #   tokens this endpoint accepts
+      # @option options [Array<String>] :scopes_supported Scopes named in the
+      #   challenge to an unauthenticated request and in the metadata document
       # @example
       #   otto.enable_mcp!(http_endpoint: '/api/mcp', auth_tokens: ['secret'])
       def enable_mcp!(options = {})
@@ -47,8 +55,8 @@ class Otto
         @mcp_server&.enabled?
       end
 
-      # Register a tool whose arguments and return value Otto checks on every
-      # call. Must be called after MCP is enabled and before the
+      # Register a tool whose arguments, return value and callers Otto checks
+      # on every call. Must be called after MCP is enabled and before the
       # first request.
       #
       # @param name [String] letters, digits, underscore, hyphen and dot
@@ -56,7 +64,7 @@ class Otto
       #   returns the result; the block when nil. A String names a class
       #   method as +"Namespace::Class.method"+.
       # @param definition [Hash] +description:+ and +input_schema:+, and
-      #   optionally +output_schema:+, +title:+ and +annotations:+
+      #   optionally +output_schema:+, +scopes:+, +title:+ and +annotations:+
       #   (see Otto::MCP::Tool#initialize)
       # @return [Otto::MCP::Tool]
       # @raise [FrozenError] after the first request
@@ -69,22 +77,23 @@ class Otto
       #                     required: ['operation_id'] },
       #     output_schema: { type: 'object', properties: { state: { type: 'string' } },
       #                      required: ['state'], additionalProperties: false },
-      #   ) do |arguments, _env|
-      #     { state: Handoff.state_for(arguments['operation_id']) }
+      #     scopes: ['handoff:read'],
+      #   ) do |arguments, env|
+      #     { state: Handoff.state_for(arguments['operation_id'], env['otto.mcp.auth']) }
       #   end
       def register_mcp_tool(name, handler = nil, **definition, &)
         ensure_not_frozen!
         mcp_server_for_registration.define_tool(name, handler, **definition, &)
       end
 
-      # Register a resource from Ruby. Must be called after MCP is enabled and
-      # before the first request.
+      # Register a resource with the scopes a caller needs to list and read
+      # it. Must be called after MCP is enabled and before the first request.
       #
       # @param uri [String]
       # @param handler [#call, nil] takes no argument or the Rack env and
       #   returns the text; the block when nil
-      # @param definition [Hash] +description:+, and optionally +name:+ and
-      #   +mime_type:+
+      # @param definition [Hash] +description:+, and optionally +name:+,
+      #   +mime_type:+ and +scopes:+
       # @return [void]
       # @raise [FrozenError] after the first request
       # @raise [ArgumentError] if MCP is not enabled or the definition is

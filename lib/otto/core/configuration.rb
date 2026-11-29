@@ -314,8 +314,8 @@ class Otto
         # array here records that fact and makes any in-place mutation raise.
         deep_freeze_value(@static_mounts) if @static_mounts
 
-        # MCP tools and resources, and the schemas that guard them, stop
-        # changing with the rest of the configuration.
+        # MCP tools and resources, and the schemas and scopes that guard
+        # them, stop changing with the rest of the configuration.
         @mcp_server&.freeze_registry!
 
         @configuration_frozen = true

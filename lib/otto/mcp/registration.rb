@@ -21,24 +21,27 @@ class Otto
         end
       end
 
-      # Register a declared tool: one whose arguments and return value Otto
-      # checks on every call. See {Otto::MCP::Tool#initialize} for the
-      # definition keywords.
+      # Register a declared tool: one whose arguments, return value and
+      # callers Otto checks on every call. See {Otto::MCP::Tool#initialize}
+      # for the definition keywords.
       #
       # @param name [String]
       # @param handler [#call, String, nil] takes +(arguments, env)+; the
       #   block when nil
       # @return [Otto::MCP::Tool]
       # @raise [ArgumentError] if the endpoint is not enabled, the definition
-      #   is incomplete or invalid, or the name is taken
+      #   is incomplete or invalid, the name is taken, or the tool requires
+      #   scopes on an endpoint with no authenticator to grant them
       def define_tool(name, handler = nil, **definition, &block)
         require_enabled!("tool #{name}")
 
         tool = Tool.new(name: name, handler: handler || block, **definition)
+        require_authenticator_for!("tool #{name}", tool.scopes)
         @protocol.registry.add_tool(tool)
       end
 
-      # Register a resource from Ruby instead of from an +MCP+ route line.
+      # Register a resource from Ruby instead of from an +MCP+ route line,
+      # with the scopes a caller needs to list and read it.
       #
       # @param uri [String]
       # @param handler [#call, nil] takes no argument or the Rack env; the
@@ -46,22 +49,29 @@ class Otto
       # @param description [String]
       # @param name [String, nil] the last segment of the URI when nil
       # @param mime_type [String]
+      # @param definition [Hash] +scopes:+ and nothing else
+      # @option definition [Array<String>] :scopes scopes a caller must have
       # @return [void]
       # @raise [ArgumentError] as for {#define_tool}
-      def define_resource(uri, handler = nil, description:, name: nil, mime_type: 'text/plain', &block)
+      def define_resource(uri, handler = nil, description:, name: nil, mime_type: 'text/plain', **definition, &block)
         require_enabled!("resource #{uri}")
+        unknown = definition.keys - %i[scopes]
+        raise ArgumentError, "Unknown MCP resource option(s): #{unknown.map(&:inspect).join(', ')}" unless unknown.empty?
 
         handler ||= block
         raise ArgumentError, "MCP resource #{uri} handler must respond to #call" unless handler.respond_to?(:call)
         raise ArgumentError, "MCP resource #{uri} is already registered" if @protocol.registry.resource?(uri)
 
-        @protocol.registry.register_resource(uri, name || extract_name_from_uri(uri), description, mime_type, handler)
+        scopes = Tool.normalize_scopes(definition[:scopes] || [], "MCP resource #{uri}")
+        require_authenticator_for!("resource #{uri}", scopes)
+        @protocol.registry.register_resource(uri, name || extract_name_from_uri(uri), description, mime_type, handler,
+          scopes: scopes)
         nil
       end
 
       # Called when Otto freezes its configuration at the first request. From
-      # then on the tools and resources, and the schemas that guard them,
-      # cannot change.
+      # then on the tools and resources, and the scopes and schemas that
+      # guard them, cannot change.
       #
       # @return [void]
       # @api private
@@ -75,6 +85,14 @@ class Otto
         return if enabled?
 
         raise ArgumentError, "MCP #{label} cannot be registered before the endpoint is enabled. Call enable_mcp! first."
+      end
+
+      def require_authenticator_for!(label, scopes)
+        return if scopes.empty? || @authenticator
+
+        raise ArgumentError,
+              "MCP #{label} requires scopes #{scopes.join(', ')}, but this endpoint has no authenticator " \
+              'to grant them, so no caller could ever use it. Enable MCP with authenticator:.'
       end
 
       def register_resource(route_info)
@@ -141,9 +159,9 @@ class Otto
         Otto.logger.debug "[MCP] Registered tool: #{name} -> #{handler_def}" if Otto.debug
       end
 
-      # The registry refuses a route line that would replace a declared tool.
-      # That has to stop the boot: the router logs and drops any error from
-      # an MCP or TOOL line except this one.
+      # The registry refuses a route line that would replace a declared tool
+      # or a resource with scopes. That has to stop the boot: the router logs
+      # and drops any error from an MCP or TOOL line except this one.
       def registering_route_line
         yield
       rescue ArgumentError => e

@@ -267,6 +267,21 @@ RSpec.describe Otto::MCP::Tool do
     end
   end
 
+  describe '#scopes_stated?' do
+    it 'is false when scopes: was omitted or nil, which leaves the scopes empty' do
+      expect([tool, tool(scopes: nil)].map(&:scopes_stated?)).to eq([false, false])
+      expect(tool.scopes).to eq([])
+    end
+
+    it 'is true for scopes: [] and for a list of scopes' do
+      expect([tool(scopes: []), tool(scopes: %w[handoff:read])].map(&:scopes_stated?)).to eq([true, true])
+    end
+
+    it 'is false for an undeclared tool' do
+      expect(described_class.undeclared('t', 'd', { type: 'object' }, 'TestMCPTool.echo').scopes_stated?).to be(false)
+    end
+  end
+
   describe '#invoke' do
     it 'calls a callable with the arguments and the env' do
       built = tool(handler: ->(arguments, env) { [arguments, env] })

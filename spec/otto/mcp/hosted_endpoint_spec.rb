@@ -147,6 +147,23 @@ RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass 
         .to raise_error(ArgumentError, /must state scopes:/)
     end
 
+    # Tool.new turns an omitted scopes: into [], so the scopes alone do not
+    # show whether the tool was meant for every authenticated caller.
+    it 'refuses a prebuilt tool handed straight to the registry with scopes: omitted' do
+      registry = build_hosted(protocol_versions: '2026-07-28').mcp_server.protocol.registry
+      tool     = Otto::MCP::Tool.new(name: 't', handler: ->(_a, _e) { {} }, **definition.except(:scopes))
+
+      expect { registry.add_tool(tool) }.to raise_error(ArgumentError, 'MCP tool t on a hosted endpoint must state scopes:')
+      expect(registry.tool?('t')).to be(false)
+    end
+
+    it 'takes a prebuilt tool handed straight to the registry with scopes: []' do
+      app = build_hosted(protocol_versions: '2026-07-28')
+      app.mcp_server.protocol.registry.add_tool(Otto::MCP::Tool.new(name: 't', handler: ->(_a, _e) { {} }, **definition))
+
+      expect(modern_call(app, 'tools/list', token: 'token-reader')[2].dig('result', 'tools').map { |tool| tool['name'] }).to eq(%w[t])
+    end
+
     # Route lines load into a server that exists but is not enabled yet, for
     # example with mcp_http: false. Enabling it as hosted afterwards must not
     # adopt them.

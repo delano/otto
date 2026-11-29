@@ -291,7 +291,9 @@ class Otto
         def self.usable(label)
           yield
         rescue StandardError => e
-          raise ArgumentError, "#{label} cannot be used: #{e.class.name.split('::').last}"
+          # The original's message can quote a reference, which could be a
+          # URL with a password in it.
+          raise ArgumentError, "#{label} cannot be used: #{e.class.name.split('::').last}", cause: nil
         end
         private_class_method :usable
 

@@ -327,6 +327,18 @@ RSpec.describe Otto::MCP::Tool do
       end
     end
 
+    # json_schemer's error quotes the reference, and full_message includes
+    # the cause.
+    it 'does not print a reference it cannot resolve, in the message or a cause' do
+      schema = { type: 'object', properties: { a: { '$ref' => '//admin:pa55word@schemas.example.com/a.json' } } }
+
+      expect { tool(input_schema: schema) }.to raise_error(ArgumentError) { |error|
+        expect(error.message).to eq('MCP tool get_delivery_status input_schema cannot be used: UnknownRef')
+        expect(error.cause).to be_nil
+        expect(error.full_message(highlight: false)).not_to include('pa55word')
+      }
+    end
+
     it 'accepts a local $ref' do
       schema = { type: 'object', properties: { id: { '$ref' => '#/$defs/id' } }, '$defs' => { id: { type: 'string' } } }
 

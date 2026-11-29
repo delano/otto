@@ -178,9 +178,10 @@ class Otto
       end
       private_class_method :http_uri
 
+      # Raised with no cause: a URI::InvalidURIError quotes the URL.
       def self.raise_not_http_uri!(label, value)
         given = value.is_a?(String) ? '' : ", got #{value.class}"
-        raise ArgumentError, "MCP #{label} must be an absolute http or https URI without a fragment#{given}"
+        raise ArgumentError, "MCP #{label} must be an absolute http or https URI without a fragment#{given}", cause: nil
       end
       private_class_method :raise_not_http_uri!
 

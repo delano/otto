@@ -57,7 +57,14 @@ Security
 - The error for a ``resource_uri:`` or ``authorization_servers:`` entry that
   is not an absolute http or https URI without a fragment names the option,
   or the entry by its index, and no longer prints the URL, which could
-  contain a password.
+  contain a password. It is raised without a cause, since the
+  ``URI::InvalidURIError`` it replaces quotes the URL.
+
+- The ``ArgumentError`` for a tool schema that json_schemer cannot use, and
+  ``Otto::MCP::InvalidRequestStateError``, are raised without a cause. The
+  json_schemer error quotes the reference it could not resolve, which could
+  be a URL with a password, and a JSON parse error would quote the decrypted
+  request state.
 
 - An MCP endpoint with ``authorization_servers:`` refuses, with ``401``, a
   context whose ``issuer`` is missing or not in that list as an exact string,

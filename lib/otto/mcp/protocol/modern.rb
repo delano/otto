@@ -2,8 +2,9 @@
 #
 # frozen_string_literal: true
 
-require 'digest'
 require 'json'
+
+require_relative 'input_requests'
 
 class Otto
   module MCP
@@ -28,7 +29,10 @@ class Otto
       #   -32020   Header mismatch                    400
       #   -32021   Missing required client capability 400
       #   -32022   Unsupported protocol version       400
+      #   429      Caller rate limit                  429
       class Modern
+        include InputRequests
+
         META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
         META_CLIENT_INFO  = 'io.modelcontextprotocol/clientInfo'
         META_SERVER_INFO  = 'io.modelcontextprotocol/serverInfo'
@@ -76,6 +80,8 @@ class Otto
           halt!(-32_602, 'Invalid params', 'params must be an object') unless params.is_a?(Hash)
 
           meta = check_metadata!(data['method'], params, env)
+          return unauthorized(env) if @settings.hosted && @protocol.caller_in(env).nil?
+
           dispatch(data['method'], params, meta, env)
         rescue Halt => e
           e.response
@@ -148,8 +154,8 @@ class Otto
           when 'server/discover' then discover
           when 'tools/list' then list(params) { { tools: @registry.list_tools(@protocol.caller_in(env)) } }
           when 'resources/list' then list(params) { { resources: @registry.list_resources(@protocol.caller_in(env)) } }
-          when 'tools/call' then call_tool(params, meta, env)
-          when 'resources/read' then read_resource(params, meta, env)
+          when 'tools/call' then audited(env, Audit.target(@registry, :tool, params['name'])) { call_tool(params, meta, env) }
+          when 'resources/read' then audited(env, Audit.target(@registry, :resource, params['uri'])) { read_resource(params, meta, env) }
           else
             # initialize is how a 2025-11-25 or earlier client opens. It has
             # no way to learn what to do next except from this message.
@@ -173,6 +179,20 @@ class Otto
           complete(yield.merge(ttlMs: @settings.cache_ttl_ms, cacheScope: @registry.scoped? ? 'private' : 'public'))
         end
 
+        # Writes the audit line of one tools/call or resources/read. A call
+        # refused before a handler ran keeps the outcome invalid_request.
+        def audited(env, target)
+          Audit.around(env, @protocol.caller_in(env), target, @settings.audit) do
+            @outcome = 'invalid_request'
+            response = begin
+              yield
+            rescue Halt => e
+              e.response
+            end
+            [response, @outcome]
+          end
+        end
+
         def call_tool(params, meta, env)
           name      = params['name']
           arguments = params.fetch('arguments', {})
@@ -183,18 +203,20 @@ class Otto
           invocation = invocation(params, meta, env, binding)
           env[Protocol::CALL_ENV_KEY] = invocation
 
-          result = @registry.call_tool(name, arguments, env)
+          result, @outcome = @registry.invoke_tool(name, arguments, env)
           return input_required(result, invocation, binding) if result.is_a?(InputRequired)
 
           complete(result)
         rescue ToolNotFoundError
           error(-32_602, "Unknown tool: #{name[0, MAX_ECHOED_NAME_CHARS]}")
         rescue InsufficientScopeError => e
+          @outcome = 'refused_scope'
           @protocol.insufficient_scope_response(@id, e, env, tool: name)
         rescue Halt
           raise
         rescue StandardError => e
-          internal_error('MCP tool call failed', env, e, code: failure_code(e), tool: name)
+          @outcome = 'failed'
+          internal_error('MCP tool call failed', env, e, failure_details(e).merge(tool: name))
         end
 
         def read_resource(params, meta, env)
@@ -207,90 +229,35 @@ class Otto
 
           # A handler is given the request and may answer differently for
           # each caller, so what it returns is never shared or kept.
+          @outcome = 'ok'
           complete(resource.merge(ttlMs: 0, cacheScope: 'private'))
         rescue InsufficientScopeError => e
+          @outcome = 'refused_scope'
           @protocol.insufficient_scope_response(@id, e, env, resource: uri)
         rescue Halt
           raise
         rescue StandardError => e
+          @outcome = 'failed'
           internal_error('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
         end
 
-        # The handler's view of this call. requestState is opened here, with
-        # the caller and the call it must have been issued for, and a value
-        # that does not open fails the request.
-        def invocation(params, meta, env, binding)
-          responses = params.fetch('inputResponses', {})
-          halt!(-32_602, 'Invalid params', 'inputResponses must be an object') unless responses.is_a?(Hash)
-
-          Call.new(
-            auth: @protocol.caller_in(env),
-            protocol_version: meta[Protocol::META_VERSION],
-            client_capabilities: meta[META_CAPABILITIES],
-            client_info: meta[META_CLIENT_INFO],
-            input_responses: responses,
-            state: open_state(params['requestState'], binding)
-          )
-        end
-
-        def open_state(sealed, binding)
-          return nil if sealed.nil?
-
-          raise InvalidRequestStateError, 'unbound' if binding.nil? || @settings.request_state.nil?
-
-          @settings.request_state.open(sealed, binding: binding)
-        rescue InvalidRequestStateError
-          halt!(-32_602, 'Invalid params', 'requestState was not issued for this request')
-        end
-
-        # Ties a requestState to who is calling, which endpoint they are
-        # calling, and what they are calling there. Without a verified caller
-        # there is nothing to tie it to. A caller with no client ID cannot be
-        # told apart from the same person in another client, and the spec
-        # says "Servers **MUST** bind elicitation requests to the client and
-        # user identity", so that is not enough either.
-        def binding_for(env, method, name, arguments)
-          auth = @protocol.caller_in(env)
-          return nil if auth.nil? || auth.client_id.to_s.strip.empty?
-
-          digest = Digest::SHA256.hexdigest(JSON.generate(canonical(arguments)))
-          JSON.generate([auth.principal_key, @settings.auth&.resource_uri, @settings.http_endpoint, method, name, digest])
-        end
-
-        def canonical(value)
-          case value
-          when Hash then value.sort_by { |key, _| key.to_s }.to_h { |key, item| [key.to_s, canonical(item)] }
-          when Array then value.map { |item| canonical(item) }
-          else value
-          end
-        end
-
-        # Answer a call with the handler's request for input. The request
-        # goes only to a verified caller whose client said it can open a URL.
-        def input_required(required, invocation, binding)
-          raise InputRequestError, 'An input request needs a verified caller with a client ID' if binding.nil? || @settings.request_state.nil?
-
-          unless invocation.url_elicitation?
-            halt!(MISSING_CAPABILITY, 'Server requires the elicitation capability with url mode for this request',
-              { requiredCapabilities: required.required_capabilities })
-          end
-
-          state = @settings.request_state.seal(required.state, binding: binding, ttl: required.ttl)
-          respond(200, result: with_server_info(resultType: 'input_required', inputRequests: required.requests,
-                                                requestState: state))
-        end
-
-        def failure_code(error)
+        def failure_details(error)
           case error
-          when OutputValidationError then 'tool_output_invalid'
-          when InputRequestError then 'input_request_unbound'
-          else 'tool_failed'
+          when OutputValidationError then { code: 'tool_output_invalid' }
+          when InputRequestURLError then { code: 'input_request_url_refused', reason: error.reason }
+          when InputRequestError then { code: 'input_request_unbound' }
+          else { code: 'tool_failed' }
           end
         end
 
         def internal_error(event, env, exception, details)
           error_id = @protocol.log_failure(event, env, exception, details)
           error(-32_603, 'Internal error', { error_id: error_id })
+        end
+
+        def unauthorized(env)
+          headers = { 'www-authenticate' => @settings.auth.challenge(env) }
+          respond(401, headers, error: { code: UNAUTHORIZED, message: 'Unauthorized', data: 'Valid token required' })
         end
 
         def supported

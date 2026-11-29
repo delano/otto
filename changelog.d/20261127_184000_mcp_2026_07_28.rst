@@ -2,8 +2,8 @@ Added
 -----
 
 - The ``protocol_versions:`` MCP option selects the revisions an endpoint
-  serves: ``2024-11-05`` (the default, and the only one before this release),
-  ``2026-07-28``, or both. Under ``2026-07-28`` Otto serves
+  serves: ``2026-07-28`` (the default), ``2024-11-05`` (the only one before
+  this release), or both. Under ``2026-07-28`` Otto serves
   ``server/discover``, ``tools/list``, ``tools/call``, ``resources/list`` and
   ``resources/read`` without an ``initialize`` handshake; requires the
   ``MCP-Protocol-Version``, ``Mcp-Method`` and ``Mcp-Name`` headers to match
@@ -31,10 +31,8 @@ Added
   each process generates its own.
 
 - The ``allowed_origins:`` MCP option lists the origins a browser may call
-  the endpoint from. An endpoint that serves ``2026-07-28`` answers ``403``
-  to a request whose ``Origin`` header is not listed, and lists none by
-  default. An endpoint that serves only ``2024-11-05`` checks ``Origin`` only
-  when the option is set.
+  the endpoint from. The endpoint answers ``403`` to a request whose
+  ``Origin`` header is not listed, and lists none by default.
 
 Changed
 -------

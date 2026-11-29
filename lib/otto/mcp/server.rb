@@ -9,6 +9,9 @@ require_relative 'registry'
 require_relative 'route_parser'
 require_relative 'auth/bearer'
 require_relative 'auth/token'
+require_relative 'body_limit'
+require_relative 'caller_limiter'
+require_relative 'error_response'
 require_relative 'origin_guard'
 require_relative 'request_state'
 require_relative 'schema_validation'
@@ -95,9 +98,19 @@ class Otto
         end
 
         options = self.class.normalize_options(options)
+        # The served revisions are resolved once, so the caller limiter and the
+        # protocol settings agree on them.
+        options[:protocol_versions] ||= Settings.default.protocol_versions
 
         Validator.ensure_available! if options[:enable_validation]
         Otto::Security::RateLimiting.ensure_available! if options[:enable_rate_limiting]
+        # A hosted endpoint without a counter for its caller rate limits
+        # does not boot, so this is read before anything changes.
+        caller_limiter = CallerLimiter.for_endpoint(options, pending_cache_store(options))
+
+        # Before anything else changes: a hosted endpoint must not inherit a
+        # tool or resource that was registered while nothing was checked.
+        @protocol.registry.require_declarations! if options.fetch(:hosted, false)
 
         @enabled               = true
         @http_endpoint         = options[:http_endpoint]
@@ -105,15 +118,21 @@ class Otto
         @enable_validation     = options[:enable_validation]
         @enable_rate_limiting  = options[:enable_rate_limiting]
         @allow_unauthenticated = options[:allow_unauthenticated]
+        @hosted                = options.fetch(:hosted, false)
+        @max_body_bytes        = options.fetch(:max_body_bytes, BodyLimit::DEFAULT_MAX_BYTES)
         @authenticator         = build_authenticator(options)
 
         @protected_resource_metadata = build_protected_resource_metadata(options)
-        @protocol.configure(build_settings(options))
+        @protocol.configure(build_settings(options, caller_limiter))
 
-        # An endpoint that serves 2026-07-28 checks Origin, as that revision
-        # requires. One that serves only 2024-11-05 checks it when
-        # allowed_origins is set, and otherwise behaves as it always has.
-        @allowed_origins = options.fetch(:allowed_origins, []) if @protocol.settings.modern? || options.key?(:allowed_origins)
+        # Every endpoint checks Origin, whichever revisions it serves, with an
+        # empty default list. For Streamable HTTP, 2026-07-28 says "Servers
+        # **MUST** validate the `Origin` header on all incoming connections to
+        # prevent DNS rebinding attacks."
+        # (basic/transports/streamable-http.mdx:58-59). 2024-11-05 has the same
+        # sentence only for HTTP with SSE (basic/transports.mdx:53-55), which
+        # this endpoint is not, so the check there is Otto's own rule.
+        @allowed_origins = options.fetch(:allowed_origins, [])
 
         apply_rate_limits(options)
 
@@ -131,6 +150,12 @@ class Otto
 
       def enabled?
         @enabled
+      end
+
+      # @return [Boolean] true when the endpoint was enabled with
+      #   +hosted: true+
+      def hosted?
+        @hosted == true
       end
 
       private
@@ -155,7 +180,8 @@ class Otto
 
         @otto_instance.configure_rate_limiting(
           mcp_http_endpoint: @http_endpoint,
-          mcp_omit_null_id: !@protocol.settings.legacy?,
+          mcp_protocol_versions: @protocol.settings.protocol_versions,
+          mcp_max_body_bytes: @max_body_bytes || nil,
           mcp_requests_per_minute: options[:requests_per_minute],
           tool_calls_per_minute: options[:tools_per_minute]
         )
@@ -167,23 +193,38 @@ class Otto
         Otto.logger.warn format(UNAUTHENTICATED_WARNING, @http_endpoint)
       end
 
+      # Otto's rate limiting gives Rack::Attack its configured cache_store
+      # when its middleware is built, which is after the endpoint is enabled.
+      def pending_cache_store(options)
+        @otto_instance.security_config.rate_limiting_config[:cache_store] if options[:enable_rate_limiting]
+      end
+
       def configure_middleware(_options)
         # Target EXECUTION order (outermost first, i.e. what a request meets in
         # turn), security-optimal:
-        #   1. Rate limiting  — shed excessive load before spending any work
-        #   2. Origin check   — one header, when the endpoint validates Origin
-        #   3. Authentication — reject anonymous callers before parsing bodies
-        #   4. Validation     — expensive JSON schema check only on requests
-        #                       that already proved themselves
+        #   1. Origin check:   one header
+        #   2. Body limit:     read no more than max_body_bytes
+        #   3. Rate limiting:  configures Rack::Attack, which runs before Otto
+        #   4. Authentication: reject anonymous callers before parsing bodies
+        #   5. Caller limits:  charge the verified caller's request limits
+        #   6. Validation:     expensive JSON schema check only on requests
+        #                      that already proved themselves
+        # The tool call limits are charged in the protocol handler, once it
+        # has read the body.
         #
         # MiddlewareStack stores entries in the REVERSE of execution order
         # (#wrap folds with reduce, so a later array entry is a further-out
         # wrapper). Registration therefore runs innermost-first: validation is
-        # pinned :innermost, then auth is appended, then the origin check,
+        # pinned :innermost, then the caller limits and auth are appended,
         # then rate limiting. The previous code read the positions as
-        # execution order and produced the exact inverse — validation ran
+        # execution order and produced the exact inverse: validation ran
         # ahead of auth, so unauthenticated callers reached the schema
         # validator.
+        #
+        # The Origin check and the body limit are pinned :outermost, so they
+        # run before any middleware the application adds, whether it adds it
+        # before or after enabling MCP. Within that tier the later entry runs
+        # first.
 
         middleware = @otto_instance.instance_variable_get(:@middleware)
 
@@ -191,9 +232,17 @@ class Otto
         if @enable_validation
           middleware.add_with_position(
             Otto::MCP::SchemaValidationMiddleware,
+            protocol_versions: @protocol.settings.protocol_versions,
             position: :innermost
           )
           Otto.logger.debug '[MCP] Schema validation enabled (executes last)' if Otto.debug
+        end
+
+        # Inside authentication: the caller's request limits, once the caller
+        # is verified and before the body is read.
+        if @protocol.settings.caller_limiter
+          @otto_instance.use Otto::MCP::CallerLimitMiddleware, @http_endpoint, @protocol
+          Otto.logger.debug '[MCP] Caller rate limits enabled (executes after authentication)' if Otto.debug
         end
 
         # Middle: authentication, outside validation and inside rate limiting.
@@ -204,17 +253,25 @@ class Otto
           # MiddlewareStack#middleware_needs_config?, so #wrap would build it
           # with a nil config and — now that the middleware fails closed —
           # reject every request, valid token included.
-          @otto_instance.use Otto::MCP::Auth::TokenMiddleware, @otto_instance.security_config
+          @otto_instance.use Otto::MCP::Auth::TokenMiddleware, @otto_instance.security_config,
+            protocol_versions: @protocol.settings.protocol_versions
           Otto.logger.debug '[MCP] Token authentication enabled (executes after rate limiting)' if Otto.debug
         end
 
-        # Outside authentication: the Origin check.
-        if @allowed_origins
-          @otto_instance.use Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins
-          Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
+        # Pinned outside everything but IP privacy: the body limit, so no
+        # caller makes the endpoint read more than max_body_bytes.
+        if @max_body_bytes
+          middleware.add_with_position(Otto::MCP::BodyLimit, @http_endpoint, @max_body_bytes,
+            protocol_versions: @protocol.settings.protocol_versions, position: :outermost)
+          Otto.logger.debug '[MCP] Body limit enabled (executes before authentication)' if Otto.debug
         end
 
-        # Outermost of the three (first to execute): rate limiting.
+        # Pinned outside the body limit: the Origin check.
+        middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins,
+          protocol_versions: @protocol.settings.protocol_versions, position: :outermost)
+        Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
+
+        # Outside authentication: rate limiting.
         if @enable_rate_limiting
           middleware.add_with_position(
             Otto::MCP::RateLimitMiddleware,
@@ -243,14 +300,10 @@ class Otto
         # Ensure env carries endpoint for middlewares. Close over a local copy:
         # the proc must keep announcing the endpoint it was registered for even
         # if the ivar is ever reassigned.
-        # An endpoint that serves no revision with a nullable id also tells
-        # the validation middleware, which answers before the protocol does.
-        endpoint     = @http_endpoint
-        omit_null_id = !@protocol.settings.legacy?
+        endpoint = @http_endpoint
         @otto_instance.use proc { |app|
           lambda { |env|
             env['otto.mcp_http_endpoint'] = endpoint
-            env['otto.mcp.omit_null_id']  = true if omit_null_id
             app.call(env)
           }
         }
@@ -287,6 +340,7 @@ class Otto
 
         Auth::BearerAuth.new(options[:authenticator],
           resource_uri: options[:resource_uri],
+          authorization_servers: options[:authorization_servers],
           challenge_scopes: options.fetch(:scopes_supported, []))
       end
 
@@ -301,18 +355,22 @@ class Otto
         }.compact.freeze
       end
 
-      def build_settings(options)
-        defaults = Settings.legacy
-        versions = options.fetch(:protocol_versions, defaults.protocol_versions)
+      def build_settings(options, caller_limiter)
+        defaults = Settings.default
+        versions = options[:protocol_versions]
 
         Settings.new(
           protocol_versions: versions,
+          hosted: hosted?,
           auth: @authenticator,
           server_info: options.fetch(:server_info, defaults.server_info),
           instructions: options[:instructions],
           cache_ttl_ms: options.fetch(:cache_ttl_ms, defaults.cache_ttl_ms),
           request_state: (build_request_state(options[:request_state_secret]) if versions.intersect?(MODERN_PROTOCOL_VERSIONS)),
-          http_endpoint: @http_endpoint
+          http_endpoint: @http_endpoint,
+          caller_limiter: caller_limiter,
+          audit: options[:audit],
+          input_request_origins: options[:input_request_origins]
         )
       end
 
@@ -338,16 +396,21 @@ class Otto
         res.finish
       end
 
-      # GET and DELETE on an endpoint that serves 2026-07-28.
-      def self.method_not_allowed(_req, res)
-        _mcp_server, refusal = server_for_request
+      # GET and DELETE on an endpoint that serves 2026-07-28. The request
+      # has no body, so its id is unknown: the 405 follows
+      # Otto::MCP::ErrorResponse.before_id, and keeps its Allow header with
+      # or without a body.
+      def self.method_not_allowed(req, res)
+        mcp_server, refusal = server_for_request
         return refusal if refusal
 
-        error               = { code: -32_600, message: 'Invalid Request', data: 'Send JSON-RPC requests with POST' }
-        res.status          = 405
-        res['allow']        = 'POST'
-        res['content-type'] = 'application/json'
-        res.body            = [JSON.generate({ jsonrpc: '2.0', error: error })]
+        error = { code: -32_600, message: 'Invalid Request', data: 'Send JSON-RPC requests with POST' }
+        status, headers, body = ErrorResponse.before_id(req.env, mcp_server.protocol.settings.protocol_versions, 405,
+          error, { 'allow' => 'POST' })
+
+        res.status = status
+        headers.each { |key, value| res[key] = value }
+        res.body = body
         res.finish
       end
 

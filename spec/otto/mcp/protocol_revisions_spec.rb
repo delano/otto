@@ -27,16 +27,42 @@ RSpec.describe Otto::MCP::Protocol do
     Otto.logger = previous
   end
 
+  # @return [Array] status, response headers, parsed body (nil when empty)
   def legacy_call(method_name, params = {}, headers: {}, id: 1)
     env = Rack::MockRequest.env_for('/mcp', method: 'POST', 'CONTENT_TYPE' => 'application/json',
       input: JSON.generate({ jsonrpc: '2.0', id: id, method: method_name, params: params }))
     headers.each { |key, value| env[key] = value }
     status, response_headers, body = otto.call(env)
-    [status, response_headers, JSON.parse(body.to_a.join)]
+    text                           = body.to_a.join
+    [status, response_headers, text.empty? ? nil : JSON.parse(text)]
   end
 
   describe 'an endpoint enabled without protocol_versions' do
-    it 'serves 2024-11-05, as it did before the option existed' do
+    it 'serves 2026-07-28 only' do
+      expect(otto.mcp_server.protocol.settings.protocol_versions).to eq(%w[2026-07-28])
+      expect(modern_call(otto, 'tools/list')[2]['result']).to include('resultType' => 'complete')
+    end
+
+    it 'refuses a request in the 2024-11-05 shape, which states no version' do
+      status, _headers, body = legacy_call('initialize')
+
+      expect(status).to eq(400)
+      expect(body.dig('error', 'code')).to eq(-32_020)
+    end
+
+    it 'checks Origin with the empty default list, leaving the id out of the 403' do
+      status, _headers, body = modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })
+
+      expect(status).to eq(403)
+      expect(body).not_to have_key('id')
+      expect(modern_call(otto, 'tools/list')[0]).to eq(200)
+    end
+  end
+
+  describe 'an endpoint that serves only 2024-11-05' do
+    let(:options) { { protocol_versions: '2024-11-05' } }
+
+    it 'serves 2024-11-05' do
       status, _headers, body = legacy_call('initialize')
 
       expect(status).to eq(200)
@@ -58,17 +84,31 @@ RSpec.describe Otto::MCP::Protocol do
       expect(body.dig('error', 'code')).to eq(-32_601)
     end
 
-    it 'has no route for GET, checks no Origin and publishes no metadata document' do
+    it 'has no route for GET and publishes no metadata document' do
       expect(otto.call(Rack::MockRequest.env_for('/mcp', method: 'GET')).first).to eq(404)
-      expect(legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })[0]).to eq(200)
-      expect(otto.middleware_stack).not_to include(Otto::MCP::OriginGuard)
       expect(otto.mcp_server.protected_resource_metadata).to be_nil
     end
 
-    context 'with allowed_origins' do
-      let(:options) { { allowed_origins: ['https://app.example.com'] } }
+    # 2024-11-05/basic/transports.mdx:55 has "Servers **MUST** validate the
+    # `Origin` header on all incoming connections to prevent DNS rebinding
+    # attacks" for HTTP with SSE only. Otto checks Origin here as its own rule.
+    # The 403 is sent before the body is read, and a 2024-11-05 error has an
+    # id, so its body is empty.
+    it 'checks Origin with the empty default list, with an empty body in the 403' do
+      expect(otto.middleware_stack).to include(Otto::MCP::OriginGuard)
 
-      it 'checks Origin' do
+      status, headers, body = legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://anywhere.example' })
+
+      expect(status).to eq(403)
+      expect(headers).not_to have_key('content-type')
+      expect(body).to be_nil
+      expect(legacy_call('tools/list')[0]).to eq(200)
+    end
+
+    context 'with allowed_origins' do
+      let(:options) { { protocol_versions: '2024-11-05', allowed_origins: ['https://app.example.com'] } }
+
+      it 'admits a listed origin and refuses another' do
         expect(legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://app.example.com' })[0]).to eq(200)
         expect(legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })[0]).to eq(403)
       end
@@ -77,7 +117,7 @@ RSpec.describe Otto::MCP::Protocol do
     # The method handlers read params as an object. An array used to raise.
     [true, false].each do |validation|
       context "with enable_validation: #{validation}" do
-        let(:options) { { enable_validation: validation } }
+        let(:options) { { protocol_versions: '2024-11-05', enable_validation: validation } }
 
         it 'answers 400 to params that are not an object' do
           methods = %w[tools/call resources/read tools/list]
@@ -104,7 +144,7 @@ RSpec.describe Otto::MCP::Protocol do
     end
 
     context 'with server_info' do
-      let(:options) { { server_info: { name: 'Onetime Secret', version: '0.24.0' } } }
+      let(:options) { { protocol_versions: '2024-11-05', server_info: { name: 'Onetime Secret', version: '0.24.0' } } }
 
       it 'reports it from initialize' do
         expect(legacy_call('initialize')[2].dig('result', 'serverInfo')).to eq('name' => 'Onetime Secret', 'version' => '0.24.0')
@@ -183,9 +223,15 @@ RSpec.describe Otto::MCP::Protocol do
       end
     end
 
-    it 'checks Origin on requests of either revision' do
-      expect(legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })[0]).to eq(403)
-      expect(modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })[0]).to eq(403)
+    # The 403 goes by the request's MCP-Protocol-Version header, since the
+    # body has not been read.
+    it 'checks Origin on requests of either revision, with the body of each' do
+      legacy = legacy_call('tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })
+      modern = modern_call(otto, 'tools/list', {}, headers: { 'HTTP_ORIGIN' => 'https://evil.example' })
+
+      expect([legacy[0], legacy[2]]).to eq([403, nil])
+      expect(modern[0]).to eq(403)
+      expect(modern[2]).to eq('jsonrpc' => '2.0', 'error' => { 'code' => 403, 'message' => 'Forbidden', 'data' => 'Origin not allowed' })
     end
 
     it 'answers 405 to GET' do
@@ -196,6 +242,8 @@ RSpec.describe Otto::MCP::Protocol do
   # spec/otto/mcp/authenticator_endpoint_spec.rb covers an authenticator and
   # declared tools under 2024-11-05.
   describe 'a tool that asks for input under 2024-11-05' do
+    let(:options) { { protocol_versions: '2024-11-05' } }
+
     before do
       otto.register_mcp_tool('asks', description: 'Asks.', input_schema: { type: 'object' }) do |_arguments, _env|
         Otto::MCP::InputRequired.url('k', url: 'https://example.com/enter', message: 'Enter it.')
@@ -227,8 +275,10 @@ RSpec.describe Otto::MCP::Protocol do
       { protocol_versions: '2026-07-28', allow_unauthenticated: false, auth_tokens: ['static-token'], enable_rate_limiting: true }
     end
 
-    it 'limits rate, then checks Origin, then authenticates, then validates' do
-      mcp = [Otto::MCP::RateLimitMiddleware, Otto::MCP::OriginGuard, Otto::MCP::Auth::TokenMiddleware,
+    # Rack::Attack limits the rate before Otto runs. RateLimitMiddleware
+    # configures it, and its place among these does not change that.
+    it 'checks Origin, then limits the body, then authenticates, then validates' do
+      mcp = [Otto::MCP::OriginGuard, Otto::MCP::BodyLimit, Otto::MCP::RateLimitMiddleware, Otto::MCP::Auth::TokenMiddleware,
              Otto::MCP::SchemaValidationMiddleware]
 
       expect(otto.middleware.execution_order.select { |middleware| mcp.include?(middleware) }).to eq(mcp)
@@ -240,12 +290,12 @@ RSpec.describe Otto::MCP::Protocol do
     end
 
     # 2026-07-28 has no null id, and this endpoint serves no other revision.
-    it 'answers a missing static token with 401 and no id member' do
+    it 'answers a missing static token with 401, the code 401 and no id member' do
       status, _headers, body = modern_call(otto, 'tools/list')
 
       expect(status).to eq(401)
       expect(body).to eq('jsonrpc' => '2.0',
-        'error' => { 'code' => -32_000, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
+        'error' => { 'code' => 401, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
     end
   end
 end

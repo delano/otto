@@ -1,0 +1,82 @@
+Changed
+-------
+
+- One rule, ``Otto::MCP.modern_request?``, decides the revision of an MCP
+  request for the protocol handler and for every error that does not know
+  the request's ``id``. On an endpoint that serves both revisions, a request
+  is served under ``2026-07-28`` when its ``_meta`` names a protocol version
+  or its ``MCP-Protocol-Version`` header names any version other than
+  ``2024-11-05``. The refusals sent before the body is read counted a header
+  such as ``2025-11-25`` as ``2024-11-05`` and sent an empty body, while the
+  handler served the request under ``2026-07-28``. They now send the
+  JSON-RPC error with no ``id``.
+
+- The protocol handler's ``400`` and ``-32600`` for a content type other than
+  JSON, and the ``405`` to ``GET`` and ``DELETE``, are sent before the body is
+  read and go by that rule: a JSON-RPC error with no ``id`` under
+  ``2026-07-28``, and the HTTP status and headers (``Allow`` for the ``405``)
+  with an empty body under ``2024-11-05``. The ``-32600`` had a null ``id``
+  on an endpoint that serves ``2024-11-05``, and the ``405`` had a body with
+  no ``id``, neither of which is a ``2024-11-05`` error.
+
+- Under ``2024-11-05``, a ``tools/call`` whose ``arguments`` fail a declared
+  tool's input schema gets ``400`` and ``-32602`` with the message
+  ``Invalid params`` and the violations in ``data``, with or without
+  ``enable_validation``. It got a tool result with ``isError: true``. The
+  ``2024-11-05`` text lists "Invalid arguments" under "**Protocol Errors**"
+  (``server/tools.mdx`` lines 231 to 233). Under ``2026-07-28`` such
+  arguments are still a tool result, and no handler runs under either.
+
+- Under ``2024-11-05``, a request whose ``id`` is not a String or an Integer,
+  ``null`` included, gets ``400`` and ``-32600`` with a null ``id``. The
+  ``2026-07-28`` handler already refused such a request, with no ``id`` in
+  the error. A null ``id`` was accepted, and a Boolean or a Float was
+  returned as it was. Both revisions say "Requests **MUST** include a string
+  or integer ID." (``2024-11-05/basic/messages.mdx`` line 26,
+  ``2026-07-28/basic/index.mdx`` line 46).
+
+Fixed
+-----
+
+- On an endpoint that serves both revisions, the ``400`` of
+  ``enable_validation``, the ``429`` of a caller's tool call limit and the
+  protocol handler's ``-32700`` sent a null ``id`` to a ``2026-07-28``
+  request whose ``id`` was unknown. That revision's ``JSONRPCErrorResponse``
+  has ``id?: RequestId``, so they now leave the ``id`` out for it, and keep
+  the null ``id`` for a ``2024-11-05`` request.
+
+Security
+--------
+
+- ``#inspect`` and ``pp`` of the option Hash show ``rate_limit_counter:``,
+  ``audit:`` and their ``mcp_`` spellings as ``[REDACTED]``, and
+  ``Otto::MCP::CallerLimiter`` and ``Otto::MCP::Settings`` redact the
+  counter, the HMAC key derived from ``request_state_secret:`` and the audit
+  callable. The callables' own ``#inspect`` could print a password through
+  ``Otto#inspect``, the MCP server, or the message of a ``FrozenError``.
+
+- Otto passes its own json_schemer configuration to every json_schemer call
+  it makes, so nothing set with ``JSONSchemer.configure`` applies to MCP tool
+  schemas or the envelope check. A ``$schema`` dialect json_schemer does not
+  know was handed to a global ``ref_resolver``, which could fetch it; it now
+  fails registration with ``UnknownRef``. A global ``meta_schema`` of draft 7
+  let a composed input schema accept members it does not name, and a global
+  ``insert_property_defaults`` changed a handler's arguments and the
+  advertised schema.
+
+Documentation
+-------------
+
+- ``docs/guides/mcp.md`` describes the request revision rule, the ids of the
+  ``-32600``, the ``-32700`` and the ``405``, invalid arguments under each
+  revision, the redacted callables and the json_schemer configuration.
+  ``docs/migrating/v2.14.0.md`` lists them as items 39 to 46 and corrects
+  items 36 and 37.
+
+AI Assistance
+-------------
+
+- These follow-ups were made with AI assistance. Each finding was confirmed
+  with a probe or a failing spec before it was fixed, and the quotations were
+  checked against the specification at commit ``bd5bc16`` of
+  modelcontextprotocol/modelcontextprotocol.

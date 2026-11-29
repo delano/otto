@@ -5,6 +5,7 @@
 require 'uri'
 
 require_relative '../errors'
+require_relative '../../core/redacted_inspect'
 require_relative 'context'
 
 class Otto
@@ -56,14 +57,24 @@ class Otto
       #
       # When the endpoint has a resource URI, a Context whose audience does
       # not name that URI is rejected, so a token issued for another service
-      # cannot be used here even if the verifier accepts it.
+      # cannot be used here even if the verifier accepts it. When the
+      # endpoint names its authorization servers, a Context whose issuer is
+      # not one of them, or that names no issuer, is rejected too, so a
+      # verifier that trusts more issuers than the endpoint publishes cannot
+      # admit a token from one of the others.
       #
       # A verifier that raises is a server error, never a 401 and never a
       # success: an outage in the token store must not look like either. The
       # exception that reaches Otto's error handling is an
       # {Otto::MCP::AuthenticatorError} with the original's class and
-      # backtrace and without its message, which could quote the token.
+      # backtrace, without its message, which could quote the token, and
+      # without a cause.
+      #
+      # #inspect shows the verifier as [REDACTED]: its own #inspect can print
+      # the key material it was built with.
       class BearerAuth
+        include Otto::Core::RedactedInspect
+
         # A token longer than this is rejected before the verifier sees it.
         MAX_TOKEN_BYTES = 4096
 
@@ -78,13 +89,20 @@ class Otto
         #   that has no valid token
         attr_reader :challenge_scopes
 
+        # @return [Array<String>, nil] issuers whose tokens the endpoint
+        #   accepts; nil when it does not name any
+        attr_reader :authorization_servers
+
         # @param verifier [#call] takes +(token, env)+
         # @param resource_uri [String, nil]
+        # @param authorization_servers [Array<String>, nil] when given, a
+        #   Context's issuer must be one of them, compared as exact strings
         # @param challenge_scopes [Array<String>]
-        def initialize(verifier, resource_uri: nil, challenge_scopes: [])
-          @verifier         = verifier
-          @resource_uri     = resource_uri
-          @challenge_scopes = challenge_scopes
+        def initialize(verifier, resource_uri: nil, authorization_servers: nil, challenge_scopes: [])
+          @verifier              = verifier
+          @resource_uri          = resource_uri
+          @authorization_servers = authorization_servers
+          @challenge_scopes      = challenge_scopes
         end
 
         # @param env [Hash] Rack env
@@ -104,11 +122,7 @@ class Otto
                   "MCP authenticator must return an Otto::MCP::Auth::Context or nil, got #{context.class}"
           end
 
-          return context if @resource_uri.nil? || context.issued_for?(@resource_uri)
-
-          Otto.structured_log(:warn, 'MCP token not issued for this endpoint',
-            Otto::LoggingHelpers.request_context(env).merge(resource: @resource_uri, client_id: context.client_id))
-          nil
+          context if audience_accepted?(context, env) && issuer_accepted?(context, env)
         end
 
         # @param env [Hash] Rack env
@@ -147,10 +161,35 @@ class Otto
 
         private
 
+        def redacted_inspect_value(ivar, value)
+          ivar == :@verifier ? redacted_placeholder(value) : super
+        end
+
         def verify(token, env)
           @verifier.call(token, env)
         rescue StandardError => e
-          raise AuthenticatorError, e
+          # The original's message can quote the token, and a cause would
+          # keep it within reach of an error reporter.
+          raise AuthenticatorError.new(e), cause: nil
+        end
+
+        def audience_accepted?(context, env)
+          return true if @resource_uri.nil? || context.issued_for?(@resource_uri)
+
+          log_refusal('MCP token not issued for this endpoint', env, resource: @resource_uri, client_id: context.client_id)
+          false
+        end
+
+        def issuer_accepted?(context, env)
+          return true if @authorization_servers.nil? || @authorization_servers.include?(context.issuer)
+
+          log_refusal('MCP token not issued by an authorization server of this endpoint', env,
+            issuer: context.issuer, client_id: context.client_id)
+          false
+        end
+
+        def log_refusal(message, env, details)
+          Otto.structured_log(:warn, message, Otto::LoggingHelpers.request_context(env).merge(details))
         end
       end
     end

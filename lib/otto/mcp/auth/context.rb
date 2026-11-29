@@ -38,24 +38,46 @@ class Otto
         # @param audience [Array<String>, String] every resource the token was
         #   issued for, exactly as the authenticator verified it
         # @param claims [Hash] other verified values for handlers; Otto does
-        #   not read them
+        #   not read them. The context keeps a frozen copy: Hashes, Arrays and
+        #   Strings in it are copied and frozen at every depth, and other
+        #   values are kept as they are.
         # @param issuer [String, nil] the authorization server that issued
-        #   the token. Give it when the endpoint accepts tokens from more
-        #   than one, since two issuers can use the same subject.
+        #   the token. Required when the endpoint names
+        #   +authorization_servers+, which must include it. Otherwise give it
+        #   when the endpoint accepts tokens from more than one, since two
+        #   issuers can use the same subject.
         # @raise [ArgumentError] if subject is not a non-blank String
         def initialize(subject:, client_id: nil, tenant: nil, scopes: [], audience: [], claims: {}, issuer: nil)
           named = subject.is_a?(String) && !subject.strip.empty?
           raise ArgumentError, "MCP auth context subject must be a non-blank String, got #{subject.class}" unless named
 
+          # A String the authenticator passed in is copied before it is frozen.
+          text = ->(value) { self.class.frozen_copy(value.to_s) }
           super(
             subject: subject.dup.freeze,
-            client_id: client_id&.to_s&.freeze,
-            tenant: tenant&.to_s&.freeze,
-            scopes: (scopes.is_a?(String) ? scopes.split : scopes.to_a).map { |scope| scope.to_s.freeze }.uniq.freeze,
-            audience: Array(audience).map { |entry| entry.to_s.freeze }.freeze,
-            claims: claims.to_h.freeze,
-            issuer: issuer&.to_s&.freeze
+            client_id: client_id&.then(&text),
+            tenant: tenant&.then(&text),
+            scopes: (scopes.is_a?(String) ? scopes.split : scopes.to_a).map(&text).uniq.freeze,
+            audience: Array(audience).map(&text).freeze,
+            claims: self.class.frozen_copy(claims.to_h),
+            issuer: issuer&.then(&text)
           )
+        end
+
+        # A frozen copy of a value from the authenticator that shares no
+        # Hash, Array or String with it, at any depth. Other values are
+        # returned as they are.
+        #
+        # @param value [Object]
+        # @return [Object]
+        # @api private
+        def self.frozen_copy(value)
+          case value
+          when Hash then value.to_h { |key, member| [frozen_copy(key), frozen_copy(member)] }.freeze
+          when Array then value.map { |member| frozen_copy(member) }.freeze
+          when String then value.frozen? ? value : value.dup.freeze
+          else value
+          end
         end
 
         # @param required [Array<String>] scopes a tool or resource requires

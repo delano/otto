@@ -82,7 +82,8 @@ class Otto
 
         payload['d']
       rescue OpenSSL::Cipher::CipherError, JSON::ParserError
-        raise InvalidRequestStateError, 'rejected'
+        # A JSON::ParserError quotes the decrypted state.
+        raise InvalidRequestStateError, 'rejected', cause: nil
       end
 
       private

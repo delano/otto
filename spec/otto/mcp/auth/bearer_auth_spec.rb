@@ -88,6 +88,48 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
       expect(auth.authenticate(env_with('Bearer good-token'))).to be(anywhere)
     end
 
+    describe 'with authorization servers' do
+      let(:servers) { %w[https://auth.example.com https://login.example.com] }
+      let(:logged)  { [] }
+
+      before { allow(Otto.logger).to receive(:warn) { |line| logged << line } }
+
+      def issued_by(issuer)
+        context = Otto::MCP::Auth::Context.new(subject: 'cust_1', client_id: 'client_a', audience: resource_uri, issuer: issuer)
+        described_class.new(->(_token, _env) { context }, resource_uri: resource_uri, authorization_servers: servers)
+                       .authenticate(env_with('Bearer good-token'))
+      end
+
+      it 'accepts a context whose issuer is one of them' do
+        expect(issued_by('https://login.example.com')).to be_a(Otto::MCP::Auth::Context)
+        expect(logged).to be_empty
+      end
+
+      it 'refuses a context whose issuer is another, and logs the refusal without the token' do
+        expect(issued_by('https://evil.example.net')).to be_nil
+        expect(logged.join).to include('MCP token not issued by an authorization server of this endpoint',
+          'https://evil.example.net', 'client_a')
+        expect(logged.join).not_to include('good-token')
+      end
+
+      it 'refuses a context that names no issuer' do
+        expect(issued_by(nil)).to be_nil
+        expect(logged.join).to include('MCP token not issued by an authorization server of this endpoint')
+      end
+
+      it 'compares the issuer as an exact string' do
+        expect(issued_by('https://auth.example.com/')).to be_nil
+        expect(issued_by('HTTPS://auth.example.com')).to be_nil
+      end
+    end
+
+    it 'does not check the issuer when the endpoint names no authorization servers' do
+      unnamed = Otto::MCP::Auth::Context.new(subject: 'cust_1', audience: resource_uri)
+      auth    = described_class.new(->(_token, _env) { unnamed }, resource_uri: resource_uri)
+
+      expect(auth.authenticate(env_with('Bearer good-token'))).to be(unnamed)
+    end
+
     [true, 'cust_1', { subject: 'cust_1' }, 1].each do |wrong|
       it "raises when the verifier returns #{wrong.class} instead of a context" do
         auth = described_class.new(->(_token, _env) { wrong }, resource_uri: resource_uri)
@@ -98,14 +140,15 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
     end
 
     # An authenticator works with the token, and its exceptions can quote it.
-    it 'raises in place of a verifier failure, with its class and backtrace and without its message' do
+    # An error reporter that follows the cause would find the message there.
+    it 'raises in place of a verifier failure, with its class and backtrace and without its message or cause' do
       verifier = ->(token, _env) { raise IOError, "token store down while checking #{token}" }
       auth     = described_class.new(verifier, resource_uri: resource_uri)
 
       expect { auth.authenticate(env_with('Bearer good-token')) }.to raise_error(Otto::MCP::AuthenticatorError) { |error|
         expect(error.message).to eq('MCP authenticator raised IOError')
-        expect(error.full_message(highlight: false, order: :top).lines.first).not_to include('good-token')
-        expect(error.cause).to be_a(IOError)
+        expect(error.full_message(highlight: false)).not_to include('good-token')
+        expect(error.cause).to be_nil
         expect(error.backtrace.first).to include('bearer_auth_spec.rb')
       }
     end

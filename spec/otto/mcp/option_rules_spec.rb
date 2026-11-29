@@ -4,9 +4,9 @@
 
 require 'spec_helper'
 
-# The options that select protocol revisions and the authenticator.
-# spec/otto/mcp/options_spec.rb covers the options that predate them, and
-# pins the canonical hash those produce.
+# The options that select protocol revisions, the authenticator and the
+# hosted profile. spec/otto/mcp/options_spec.rb covers the options that
+# predate them, and pins the canonical hash those produce.
 RSpec.describe Otto::MCP::OptionRules do
   let(:authenticator) { ->(_token, _env) {} }
   let(:protected_endpoint) do
@@ -60,10 +60,10 @@ RSpec.describe Otto::MCP::OptionRules do
     end
 
     it 'leaves an application free to keep such options of its own while MCP is off' do
-      otto = Otto.new(nil, instructions: 123, allowed_origins: :any)
+      otto = Otto.new(nil, instructions: 123, hosted: 'eu-west', allowed_origins: :any)
 
       expect(otto.mcp_server).to be_nil
-      expect(otto.option).to include(instructions: 123, allowed_origins: :any)
+      expect(otto.option).to include(instructions: 123, hosted: 'eu-west', allowed_origins: :any)
     end
 
     it 'still refuses an unknown mcp_ spelling' do
@@ -137,6 +137,15 @@ RSpec.describe Otto::MCP::OptionRules do
   end
 
   describe 'resource_uri and authorization_servers' do
+    let(:resource_message) do
+      'MCP resource_uri must be an absolute https URI without a fragment. http is accepted only for localhost, 127.0.0.1 and [::1]'
+    end
+
+    def issuer_message(index)
+      "MCP authorization_servers[#{index}] must be an absolute https URI without a query or fragment. " \
+        'http is accepted only for localhost, 127.0.0.1 and [::1]'
+    end
+
     it 'must be set together' do
       expect { norm(authenticator: authenticator, resource_uri: 'https://mcp.example.com/mcp') }
         .to raise_error(ArgumentError, /Set both or neither/)
@@ -150,17 +159,138 @@ RSpec.describe Otto::MCP::OptionRules do
       expect { norm(scopes_supported: %w[a]) }.to raise_error(ArgumentError, /scopes_supported apply to an authenticator/)
     end
 
-    ['mcp.example.com', 'ftp://mcp.example.com', 'https://mcp.example.com/mcp#frag', '/mcp', 'https://', 42, 'not a uri'].each do |invalid|
+    ['mcp.example.com', 'ftp://mcp.example.com', 'https://mcp.example.com/mcp#frag', '/mcp', 'https://', 42, 'not a uri',
+     'http://mcp.example.com/mcp', 'http://localhost.example.com/mcp', 'http://127.0.0.2/mcp'].each do |invalid|
       it "refuses #{invalid.inspect} as a resource URI" do
         expect { norm(protected_endpoint.merge(resource_uri: invalid)) }
-          .to raise_error(ArgumentError, /resource_uri must be an absolute http or https URI without a fragment/)
+          .to raise_error(ArgumentError, /\AMCP resource_uri must be an absolute https URI without a fragment/)
       end
     end
 
-    it 'refuses an empty or malformed list of authorization servers' do
+    it 'refuses an empty or malformed list of authorization servers, naming the entry' do
       expect { norm(protected_endpoint.merge(authorization_servers: [])) }.to raise_error(ArgumentError, /authorization_servers must be/)
-      expect { norm(protected_endpoint.merge(authorization_servers: ['auth.example.com'])) }
-        .to raise_error(ArgumentError, /authorization_servers must be an absolute/)
+      expect { norm(protected_endpoint.merge(authorization_servers: ['https://auth.example.com', 'auth.example.com'])) }
+        .to raise_error(ArgumentError, issuer_message(1))
+      expect { norm(protected_endpoint.merge(authorization_servers: [nil])) }
+        .to raise_error(ArgumentError, /authorization_servers\[0\] must be an absolute .*, got NilClass\. http is/)
+    end
+
+    # Outside hosted, http is accepted for a loopback host only, for
+    # development. A hosted endpoint refuses it there too.
+    it 'refuses http for a public host, outside hosted too' do
+      expect { norm(protected_endpoint.merge(resource_uri: 'http://mcp.example.com/mcp')) }.to raise_error(ArgumentError, resource_message)
+      expect { norm(protected_endpoint.merge(authorization_servers: %w[https://auth.example.com http://auth2.example.com])) }
+        .to raise_error(ArgumentError, issuer_message(1))
+    end
+
+    ['http://localhost:9292/mcp', 'http://LOCALHOST/mcp', 'http://127.0.0.1:9292/mcp', 'http://[::1]:9292/mcp'].each do |local|
+      it "accepts #{local} outside hosted, for development" do
+        normalized = norm(protected_endpoint.merge(resource_uri: local, authorization_servers: [local.sub('/mcp', '')]))
+
+        expect(normalized[:resource_uri]).to eq(local)
+        expect(normalized[:authorization_servers]).to eq([local.sub('/mcp', '')])
+      end
+    end
+
+    it 'accepts a query in the resource URI' do
+      expect(norm(protected_endpoint.merge(resource_uri: 'https://mcp.example.com/mcp?tenant=a'))[:resource_uri])
+        .to eq('https://mcp.example.com/mcp?tenant=a')
+    end
+
+    ['https://auth.example.com/?tenant=a', 'https://auth.example.com/?', 'http://localhost:9393/?tenant=a'].each do |issuer|
+      it "refuses the query of #{issuer.inspect} as an authorization server, on every endpoint" do
+        expect { norm(protected_endpoint.merge(authorization_servers: [issuer])) }.to raise_error(ArgumentError, issuer_message(0))
+        hosted = protected_endpoint.merge(hosted: true, request_state_secret: 's' * 32, authorization_servers: [issuer])
+        expect { norm(hosted) }.to raise_error(ArgumentError, issuer_message(0))
+      end
+    end
+
+    # A URL could contain a password. full_message includes the cause, and
+    # a URI::InvalidURIError quotes the URL.
+    [['a fragment', 'https://admin:pa55word@auth.example.com/#x'], ['a port that does not parse', 'https://admin:pa55word@auth.example.com:99999x/'],
+     ['no host', 'https://admin:pa55word@']].each do |label, url|
+      it "does not print a URL with #{label} that it refuses, in the message or a cause" do
+        expect { norm(protected_endpoint.merge(authorization_servers: [url])) }.to raise_error(ArgumentError) { |error|
+          expect(error.message).to eq(issuer_message(0))
+          expect(error.cause).to be_nil
+          expect(error.full_message(highlight: false)).not_to include('pa55word')
+        }
+        expect { norm(protected_endpoint.merge(resource_uri: url)) }.to raise_error(ArgumentError) { |error|
+          expect(error.message).to eq(resource_message)
+          expect(error.cause).to be_nil
+          expect(error.full_message(highlight: false)).not_to include('pa55word')
+        }
+      end
+    end
+  end
+
+  describe 'hosted' do
+    let(:hosted) { protected_endpoint.merge(hosted: true, request_state_secret: 's' * 32) }
+
+    it 'serves 2026-07-28 unless told otherwise' do
+      expect(norm(hosted)[:protocol_versions]).to eq(%w[2026-07-28])
+    end
+
+    it 'refuses a revision that opens with initialize' do
+      expect { norm(hosted.merge(protocol_versions: %w[2026-07-28 2024-11-05])) }
+        .to raise_error(ArgumentError, /hosted: true serves 2026-07-28 only, got protocol_versions 2024-11-05/)
+    end
+
+    it 'names everything that is missing' do
+      expect { norm(hosted: true) }
+        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers, request_state_secret')
+    end
+
+    # Each process would otherwise generate its own key and refuse the
+    # states the others issued.
+    it 'requires a request_state_secret' do
+      expect { norm(hosted.except(:request_state_secret)) }
+        .to raise_error(ArgumentError, 'MCP hosted: true requires request_state_secret')
+    end
+
+    it 'requires https for the resource URI and every authorization server, naming each that is not' do
+      expect { norm(hosted.merge(resource_uri: 'http://localhost:9292/mcp')) }
+        .to raise_error(ArgumentError, /requires https URLs with no user name or password .*, got resource_uri\z/)
+      expect { norm(hosted.merge(authorization_servers: %w[https://auth.example.com http://[::1]:9393])) }
+        .to raise_error(ArgumentError, /got authorization_servers\[1\]\z/)
+    end
+
+    it 'refuses a user name or password in those URLs without printing them' do
+      [['https://user:pa55word@mcp.example.com/mcp', ['https://auth.example.com'], 'resource_uri'],
+       ['https://mcp.example.com/mcp', ['https://pa55word@auth.example.com'], 'authorization_servers[0]'],
+       ['https://mcp.example.com/mcp', ['https://@auth.example.com'], 'authorization_servers[0]']].each do |resource, servers, named|
+        expect { norm(hosted.merge(resource_uri: resource, authorization_servers: servers)) }
+          .to raise_error(ArgumentError) { |error|
+            expect(error.message).to end_with("got #{named}")
+            expect(error.message).not_to include('pa55word')
+          }
+      end
+    end
+
+    it 'accepts the https scheme in any case, and an @ after the authority' do
+      expect { norm(hosted.merge(resource_uri: 'HTTPS://mcp.example.com/mcp/@me')) }.not_to raise_error
+    end
+
+    it 'leaves http and userinfo to an endpoint that is not hosted' do
+      local = { authenticator: authenticator, resource_uri: 'http://localhost:9292/mcp',
+                authorization_servers: ['http://user@localhost:9393'] }
+
+      expect(norm(local)[:resource_uri]).to eq('http://localhost:9292/mcp')
+    end
+
+    it 'refuses static tokens and an acknowledged open endpoint' do
+      expect { norm(hosted.merge(auth_tokens: ['t'])) }.to raise_error(ArgumentError, /cannot both be set/)
+      expect { norm(hosted.merge(allow_unauthenticated: true)) }.to raise_error(ArgumentError, /contradict/)
+    end
+
+    it 'must be exactly true or false' do
+      expect { norm(hosted: 'true') }.to raise_error(ArgumentError, /hosted must be true or false/)
+    end
+
+    it 'is idempotent under the scope enable! applies' do
+      once = norm(hosted)
+
+      expect(norm(once, :explicit)).to eq(once)
     end
   end
 

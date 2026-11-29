@@ -38,6 +38,49 @@ RSpec.describe Otto::MCP::Auth::Context do
     expect(built.subject).to eq('cust_1')
   end
 
+  describe '#claims' do
+    let(:verified) { { 'roles' => [+'reader'], 'profile' => { 'email' => +'person@example.com' }, 'name' => +'Ann', 'age' => 42 } }
+    let(:built)    { described_class.new(subject: 's', claims: verified) }
+
+    it "leaves the authenticator's Hash and the values in it unfrozen" do
+      built
+
+      expect(verified).not_to be_frozen
+      expect([verified['roles'], verified['roles'].first, verified['profile'], verified['profile']['email'], verified['name']])
+        .to all(satisfy { |value| !value.frozen? })
+    end
+
+    it 'freezes every Hash, Array and String in its copy' do
+      expect(built.claims).to eq(verified)
+      expect([built.claims, built.claims['roles'], built.claims['roles'].first, built.claims['profile'],
+              built.claims['profile']['email'], built.claims['name']]).to all(be_frozen)
+      expect { built.claims['roles'] << 'admin' }.to raise_error(FrozenError)
+    end
+
+    it 'does not change when the authenticator changes its own values afterwards' do
+      built
+      verified['roles'] << 'admin'
+      verified['profile']['email'] << '.invalid'
+
+      expect(built.claims['roles']).to eq(%w[reader])
+      expect(built.claims['profile']['email']).to eq('person@example.com')
+    end
+
+    it 'keeps a value that is not a Hash, an Array or a String as it is' do
+      expect(built.claims['age']).to eq(42)
+    end
+  end
+
+  it 'leaves the Strings it was given for the other members unfrozen' do
+    given = { client_id: +'client_a', tenant: +'org_9', issuer: +'https://auth.example.com' }
+    scope = +'handoff:read'
+    aud   = +'https://mcp.example.com/mcp'
+    built = described_class.new(subject: 's', scopes: [scope], audience: aud, **given)
+
+    expect([*given.values, scope, aud]).to all(satisfy { |value| !value.frozen? })
+    expect([built.client_id, built.tenant, built.issuer, *built.scopes, *built.audience]).to all(be_frozen)
+  end
+
   [nil, '', '   ', 42, :cust].each do |invalid|
     it "refuses #{invalid.inspect} as the subject" do
       expect { described_class.new(subject: invalid) }.to raise_error(ArgumentError, /subject must be a non-blank String/)

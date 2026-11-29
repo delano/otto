@@ -52,17 +52,17 @@ class Otto
     # Both scopes accept the canonical output of {.normalize}, so normalization
     # is idempotent under either.
     #
-    # The options in {EXTENDED_ALIASES} select the protocol revisions and the
-    # authenticator. {.normalize} emits one of them
+    # The options in {EXTENDED_ALIASES} select the protocol revisions, the
+    # authenticator, the hosted profile and the request guards. {.normalize} emits one of them
     # only when it was supplied, so the canonical hash for options that
     # predate them is unchanged. {Otto::MCP::OptionRules} validates their
     # values and the combinations they allow.
     #
     # The +:constructor+ scope reads those options from their +mcp_+
-    # spellings only, and raises on a bare spelling. A bare +authenticator:+
-    # in the hash given to Otto.new may be an application's own option, so
-    # it is not read as MCP's; dropping it would leave the endpoint without
-    # what +authenticator:+ asked for. Normalization of a hash that
+    # spellings only, and raises on a bare spelling. A bare +hosted:+ in the
+    # hash given to Otto.new may be an application's own option, so it is
+    # not read as MCP's; dropping it would leave the endpoint without what
+    # +hosted:+ or +authenticator:+ asked for. Normalization of a hash that
     # has them is idempotent under +:explicit+, which is the scope
     # {Otto::MCP::Server#enable!} applies to the canonical hash.
     module Options
@@ -83,6 +83,7 @@ class Otto
       # @api private
       EXTENDED_ALIASES = {
             protocol_versions: %i[protocol_versions mcp_protocol_versions],
+                       hosted: %i[hosted mcp_hosted],
                 authenticator: %i[authenticator mcp_authenticator],
                  resource_uri: %i[resource_uri mcp_resource_uri],
         authorization_servers: %i[authorization_servers mcp_authorization_servers],
@@ -92,6 +93,11 @@ class Otto
                   server_info: %i[server_info mcp_server_info],
                  instructions: %i[instructions mcp_instructions],
                  cache_ttl_ms: %i[cache_ttl_ms mcp_cache_ttl_ms],
+           caller_rate_limits: %i[caller_rate_limits mcp_caller_rate_limits],
+           rate_limit_counter: %i[rate_limit_counter mcp_rate_limit_counter],
+               max_body_bytes: %i[max_body_bytes mcp_max_body_bytes],
+                        audit: %i[audit mcp_audit],
+        input_request_origins: %i[input_request_origins mcp_input_request_origins],
       }.freeze
 
       # Every canonical key and its aliases.
@@ -233,10 +239,11 @@ class Otto
       private_class_method :symbolize_keys
 
       # Every spelling of the options whose values a conflict error does not
-      # print: bearer tokens, key material, and the authenticator, whose
-      # #inspect can show what it was built with.
+      # print: bearer tokens, key material, and the callables, whose #inspect
+      # can show what they were built with.
       # @api private
-      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :request_state_secret, :authenticator).flatten.freeze
+      SECRET_SPELLINGS = ALL_ALIASES.values_at(:auth_tokens, :request_state_secret, :authenticator, :rate_limit_counter,
+        :audit).flatten.freeze
 
       # @api private
       def self.raise_conflict!(key, spellings)
@@ -275,9 +282,9 @@ class Otto
 
       # Otto.new reads the options in {EXTENDED_ALIASES} only under their
       # +mcp_+ spelling, and is called with MCP enabled. A bare
-      # +authenticator:+ beside it would otherwise be dropped, and the
-      # endpoint would come up without the authentication it was meant to
-      # have.
+      # +authenticator:+ or +hosted:+ beside it would otherwise be dropped,
+      # and the endpoint would come up without the authentication or the
+      # hosted checks it was meant to have.
       # @api private
       def self.reject_bare_extended_keys!(opts)
         bare = EXTENDED_ALIASES.keys & opts.keys
@@ -322,7 +329,10 @@ class Otto
                   "'-', '.', '_' and '~', got #{value.inspect}"
           end
 
-          value
+          # A frozen copy: the route keeps its own copy of the path, and the
+          # guards compare this one, so a later change to the caller's String
+          # must not reach it.
+          String.new(value).freeze
         else
           OptionRules.coerce(key, value)
         end

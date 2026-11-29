@@ -26,10 +26,10 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
   let(:authenticator) do
     known = tokens
     uri   = resource_uri
-    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, **attributes) }
+    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, issuer: 'https://auth.example.com', **attributes) }
   end
   let(:endpoint_options) do
-    { http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
+    { protocol_versions: '2024-11-05', http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
       authorization_servers: ['https://auth.example.com'], scopes_supported: %w[handoff:read], enable_rate_limiting: false }
   end
   let(:handler_calls) { [] }
@@ -89,12 +89,15 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
   end
 
   describe 'authentication' do
-    it 'answers 401 with where to find the authorization servers when there is no token' do
+    # The body has not been read, so the id is unknown, and a 2024-11-05
+    # error has one. The refusal is the status and the challenge.
+    it 'answers 401 with where to find the authorization servers when there is no token, with an empty body' do
       status, headers, body = call('tools/list', {}, token: nil)
 
       expect(status).to eq(401)
       expect(headers['www-authenticate']).to eq(%(Bearer scope="handoff:read", resource_metadata="#{metadata_url}"))
-      expect(body).to eq('jsonrpc' => '2.0', 'error' => { 'code' => 401, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
+      expect(headers).not_to have_key('content-type')
+      expect(body).to be_nil
     end
 
     it 'answers 401 invalid_token to a token the authenticator does not know' do
@@ -255,7 +258,7 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
       invalid = call('tools/call', request_params(provider: 7))[2]
       valid   = call('tools/call', request_params)[2]
 
-      expect(invalid['result']).to include('isError' => true)
+      expect(invalid['error']).to include('code' => -32_602, 'message' => 'Invalid params')
       expect(valid['result']).to eq(
         'content' => [{ 'type' => 'text', 'text' => '{"operation_id":"op_1","state":"awaiting_input"}' }],
         'structuredContent' => { 'operation_id' => 'op_1', 'state' => 'awaiting_input' }
@@ -274,13 +277,17 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
       )
     end
 
+    def greeting_schema
+      { type: 'object', properties: { greeting: { type: 'string' }, subject: { type: 'string' } } }
+    end
+
     def greeter(tokens, resource, greeting)
       create_minimal_otto.tap do |app|
-        app.enable_mcp!(http_endpoint: '/mcp', enable_rate_limiting: false, resource_uri: resource,
+        app.enable_mcp!(protocol_versions: '2024-11-05', http_endpoint: '/mcp', enable_rate_limiting: false, resource_uri: resource,
           authorization_servers: ['https://auth.example.com'],
-          authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, **found) })
+          authenticator: ->(token, _env) { (found = tokens[token]) && Otto::MCP::Auth::Context.new(audience: resource, issuer: 'https://auth.example.com', **found) })
         app.register_mcp_tool('greet', description: 'Greet.', input_schema: { type: 'object' },
-          output_schema: { type: 'object' }, scopes: %w[greet]) do |_arguments, env|
+          output_schema: greeting_schema, scopes: %w[greet]) do |_arguments, env|
           { greeting: greeting, subject: env['otto.mcp.auth'].subject }
         end
       end
@@ -326,7 +333,8 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
     it 'is discarded by an endpoint that has no authenticator' do
       seen = :unset
       open = create_minimal_otto.tap do |app|
-        app.enable_mcp!(http_endpoint: '/mcp', allow_unauthenticated: true, enable_rate_limiting: false)
+        app.enable_mcp!(protocol_versions: '2024-11-05', http_endpoint: '/mcp', allow_unauthenticated: true,
+          enable_rate_limiting: false)
         app.register_mcp_tool('who', description: 'Who.', input_schema: { type: 'object' }) do |_arguments, env|
           seen = env['otto.mcp.auth']
           'ok'
@@ -344,17 +352,18 @@ RSpec.describe 'an MCP endpoint with an authenticator' do # rubocop:disable RSpe
   describe 'static tokens' do
     let(:static) do
       create_minimal_otto.tap do |app|
-        app.enable_mcp!(http_endpoint: '/mcp', auth_tokens: ['static-token'], enable_rate_limiting: false)
+        app.enable_mcp!(protocol_versions: '2024-11-05', http_endpoint: '/mcp', auth_tokens: ['static-token'],
+          enable_rate_limiting: false)
       end
     end
 
-    it 'answer 401 exactly as before, with no challenge header' do
+    it 'answer 401 with an empty body and no challenge header' do
       status, headers, body = call('tools/list', {}, app: static, token: nil)
 
       expect(status).to eq(401)
       expect(headers).not_to have_key('www-authenticate')
-      expect(body).to eq('jsonrpc' => '2.0', 'id' => nil,
-        'error' => { 'code' => -32_000, 'message' => 'Unauthorized', 'data' => 'Valid token required' })
+      expect(headers).not_to have_key('content-type')
+      expect(body).to be_nil
     end
 
     it 'name no caller, so a tool cannot require scopes on such an endpoint' do

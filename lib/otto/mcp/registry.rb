@@ -7,6 +7,7 @@ require 'json'
 require_relative 'auth/context'
 require_relative 'call'
 require_relative 'errors'
+require_relative 'schema_closure'
 require_relative 'tool'
 
 class Otto
@@ -14,6 +15,10 @@ class Otto
     # Registry for managing MCP resources and tools
     class Registry
       POSITIONAL_PARAMETER_TYPES = %i[req opt rest].freeze
+
+      # Each argument violation reported to the caller is cut to this many
+      # characters. A violation can name a property the caller chose.
+      MAX_VIOLATION_CHARS = 256
 
       # Arguments to call a resource handler with: the Rack env of the MCP
       # request when the handler takes a positional argument, nothing when it
@@ -36,8 +41,28 @@ class Otto
       end
 
       def initialize
-        @resources = {}
-        @tools     = {}
+        @resources         = {}
+        @tools             = {}
+        @declarations_only = false
+      end
+
+      # From here on the registry takes only what states how it is guarded: a
+      # declared tool with an output schema that describes every member of
+      # its result (see {Otto::MCP::SchemaClosure}), and a resource with
+      # +scopes:+ given. A hosted endpoint calls this as it is enabled.
+      #
+      # @raise [ArgumentError] if anything is already registered, since it
+      #   was registered without those statements
+      # @return [void]
+      def require_declarations!
+        registered = @tools.keys + @resources.keys
+        unless registered.empty?
+          raise ArgumentError,
+                'MCP hosted: true must be enabled before any tool or resource is registered. ' \
+                "Already registered: #{registered.join(', ')}"
+        end
+
+        @declarations_only = true
       end
 
       # @param uri [String]
@@ -46,11 +71,19 @@ class Otto
         @resources.key?(uri)
       end
 
+      # @param name [String]
+      # @return [Boolean] true when a tool is registered under that name
+      def tool?(name)
+        @tools.key?(name)
+      end
+
       # @param scopes [Array<String>, nil] scopes a caller must have to list
-      #   and read this resource
+      #   and read this resource; must be given on a hosted endpoint
       # @raise [ArgumentError] if the URI is registered with scopes, which a
-      #   later registration must not be able to drop
+      #   later registration must not be able to drop, or if a hosted
+      #   endpoint is given no +scopes:+
       def register_resource(uri, name, description, mime_type, handler, scopes: nil)
+        raise ArgumentError, "MCP resource #{uri} on a hosted endpoint must state scopes:" if @declarations_only && scopes.nil?
         raise ArgumentError, "MCP resource #{uri} requires scopes and cannot be replaced" if scoped_resource?(uri)
 
         @resources[uri] = {
@@ -59,7 +92,7 @@ class Otto
           description: description,
           mimeType: mime_type,
           handler: handler,
-          scopes: Tool.normalize_scopes(scopes || [], "MCP resource #{uri}"),
+          scopes: Tool.normalize_scopes(scopes.nil? ? [] : scopes, "MCP resource #{uri}"),
         }
       end
 
@@ -67,19 +100,26 @@ class Otto
       # not check arguments against it, and returns the handler's value as
       # text. Use {#add_tool} for a tool whose schemas and scopes Otto enforces.
       #
-      # @raise [ArgumentError] if the name belongs to a declared tool, whose
-      #   schemas and scopes it would drop
+      # @raise [ArgumentError] on a hosted endpoint, if the name belongs to a
+      #   declared tool, whose schemas and scopes it would drop, or if
+      #   +input_schema+ uses x-mcp-header (see {Otto::MCP::Tool.undeclared})
       def register_tool(name, description, input_schema, handler)
+        raise ArgumentError, "MCP tool #{name} on a hosted endpoint must be declared with register_mcp_tool" if @declarations_only
         raise ArgumentError, "MCP tool #{name} is declared and cannot be replaced" if @tools[name]&.declared?
 
         @tools[name] = Tool.undeclared(name, description, input_schema, handler)
       end
 
       # @param tool [Otto::MCP::Tool] a declared tool
-      # @raise [ArgumentError] if a tool with that name is already registered
+      # @raise [ArgumentError] if a tool with that name is already
+      #   registered, or if a hosted endpoint is given a tool that was built
+      #   without +scopes:+, or with no output schema or one that leaves a
+      #   place open
       def add_tool(tool)
         raise ArgumentError, "MCP tool #{tool.name} is already registered" if @tools.key?(tool.name)
+        raise ArgumentError, "MCP tool #{tool.name} on a hosted endpoint must state scopes:" if @declarations_only && !tool.scopes_stated?
 
+        require_closed_output!(tool) if @declarations_only
         @tools[tool.name] = tool
       end
 
@@ -134,7 +174,7 @@ class Otto
         raise InsufficientScopeError, resource[:scopes] unless permitted?(resource[:scopes], caller_in(env))
 
         # A handler that blows up propagates: it is an execution fault
-        # (-32603/500), not a missing resource (-32001/404). Returning nil
+        # (-32603/500), not a missing resource (-32002/404). Returning nil
         # here previously made the two indistinguishable to the protocol,
         # which owns the logging (Protocol#handle_resources_read).
         handler = resource[:handler]
@@ -169,21 +209,60 @@ class Otto
       # @raise [Otto::MCP::OutputValidationError] if a declared tool's return
       #   value does not conform to its output schema
       def call_tool(name, arguments, env)
+        invoke_tool(name, arguments, env).first
+      end
+
+      # {#call_tool}, and what the call ended as for the audit line.
+      #
+      # @param protocol_error [Boolean] raise for arguments that fail a
+      #   declared tool's input schema, instead of returning a tool result
+      #   with +isError: true+ and +"invalid_arguments"+. The 2024-11-05
+      #   handler answers them with a JSON-RPC error.
+      # @return [Array(Hash, String)] the result or the handler's
+      #   {Otto::MCP::InputRequired}, and +"ok"+, +"tool_error"+,
+      #   +"invalid_arguments"+ or +"input_required"+
+      # @raise (see #call_tool)
+      # @raise [Otto::MCP::InvalidArgumentsError] with +protocol_error+, if
+      #   a declared tool's arguments fail its input schema
+      # @api private
+      def invoke_tool(name, arguments, env, protocol_error: false)
         tool = @tools[name]
         raise ToolNotFoundError, "Tool not found: #{name}" unless tool
         raise InsufficientScopeError, tool.scopes unless tool.permits?(caller_in(env))
 
-        return text_result(tool.invoke(arguments, env)) unless tool.declared?
+        unless tool.declared?
+          result = text_result(tool.invoke(arguments, env))
+          return [result, outcome_of(result)]
+        end
 
-        violations = tool.input_violations(arguments)
-        return error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}") unless violations.empty?
+        violations = tool.input_violations(arguments).map { |violation| violation[0, MAX_VIOLATION_CHARS] }
+        unless violations.empty?
+          raise InvalidArgumentsError, violations if protocol_error
 
-        declared_result(tool, tool.invoke(arguments, env))
+          return [error_result("Invalid arguments for tool #{name}: #{violations.join('; ')}"), 'invalid_arguments']
+        end
+
+        result = declared_result(tool, tool.invoke(arguments, env))
+        [result, outcome_of(result)]
       rescue ToolError => e
-        error_result(e.message)
+        [error_result(e.message), 'tool_error']
       end
 
       private
+
+      # An open place in the output schema lets a handler return a member the
+      # schema does not describe, such as a key or a URL that grants access,
+      # and the result still conforms.
+      def require_closed_output!(tool)
+        raise ArgumentError, "MCP tool #{tool.name} on a hosted endpoint must state output_schema:" if tool.output_schema.nil?
+
+        open = SchemaClosure.open_places(tool.output_schema)
+        return if open.empty?
+
+        raise ArgumentError,
+              "MCP tool #{tool.name} on a hosted endpoint must describe every member of its result in output_schema: " \
+              "#{open.join('; ')}. A stated additionalProperties: true or items: true is accepted."
+      end
 
       def caller_in(env)
         auth = env && env['otto.mcp.auth']
@@ -197,6 +276,10 @@ class Otto
       def scoped_resource?(uri)
         existing = @resources[uri]
         !existing.nil? && !existing[:scopes].empty?
+      end
+
+      def outcome_of(result)
+        result.is_a?(InputRequired) ? 'input_required' : 'ok'
       end
 
       def text_result(value)

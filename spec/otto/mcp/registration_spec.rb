@@ -29,8 +29,15 @@ RSpec.describe Otto::MCP::Registration do
       expect(registry.call_tool('from_string', { 'message' => 'b' }, {})[:content].first[:text]).to eq('echo:b')
     end
 
-    it 'does not require an output schema or scopes' do
+    it 'does not require an output schema or scopes on an endpoint that is not hosted' do
       expect { otto.register_mcp_tool('echo', ->(_a, _e) {}, **definition) }.not_to raise_error
+    end
+
+    it 'accepts an output schema with nested places left open on an endpoint that is not hosted' do
+      nested = { type: 'object', properties: { meta: { type: 'object' } } }
+
+      expect(otto.register_mcp_tool('echo', ->(_a, _e) {}, **definition, output_schema: nested).output_schema)
+        .to include('additionalProperties' => false, 'properties' => { 'meta' => { 'type' => 'object' } })
     end
 
     it 'refuses a name that is taken, by a declared tool or by a route line' do
@@ -98,7 +105,7 @@ RSpec.describe Otto::MCP::Registration do
   end
 
   describe 'route lines beside declared tools' do
-    it 'still load' do
+    it 'still load on an endpoint that is not hosted' do
       routes = create_test_routes_file('mixed_mcp_routes.txt', ['POST /mcp/echo TOOL echo TestMCPTool.echo'])
       otto.register_mcp_tool('declared', ->(_a, _e) { 'd' }, **definition)
 
@@ -144,8 +151,14 @@ RSpec.describe Otto::MCP::Registration do
     end
   end
 
-  # The same checks, end to end through the endpoint: what a client sees.
+  # The same checks, end to end through the endpoint: what a 2024-11-05
+  # client sees.
   describe 'a declared tool called through the endpoint' do
+    let(:otto) do
+      create_minimal_otto.tap do |app|
+        app.enable_mcp!(protocol_versions: '2024-11-05', allow_unauthenticated: true, enable_rate_limiting: false)
+      end
+    end
     let(:log) { StringIO.new }
     let(:status_schema) do
       { type: 'object', properties: { state: { type: 'string' } }, required: ['state'], additionalProperties: false }
@@ -185,12 +198,16 @@ RSpec.describe Otto::MCP::Registration do
       expect(tool.dig('inputSchema', 'additionalProperties')).to be(false)
     end
 
-    it 'answers arguments that do not conform with a tool error, without running the handler' do
+    # 2024-11-05 lists invalid arguments among the protocol errors.
+    it 'answers arguments that do not conform with -32602 and the violations, without running the handler' do
       status, body = post('tools/call', 'name' => 'status', 'arguments' => { 'secret' => 'hunter2' })
 
-      expect(status).to eq(200)
-      expect(body.dig('result', 'isError')).to be(true)
-      expect(body.dig('result', 'content', 0, 'text')).to start_with('Invalid arguments for tool status: ')
+      expect(status).to eq(400)
+      expect(body).to match('jsonrpc' => '2.0', 'id' => 1, 'error' => {
+                              'code' => -32_602, 'message' => 'Invalid params',
+                              'data' => contain_exactly('object at root is missing required properties: operation_id',
+                                'object property at `/secret` is a disallowed additional property')
+                            })
       expect(body.to_json).not_to include('hunter2')
       expect(invocations).to be_empty
     end

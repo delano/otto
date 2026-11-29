@@ -49,9 +49,12 @@ class DemoRateLimitStore
 end
 
 # Initialize Otto with MCP support. MCP must be enabled when the routes file
-# loads, or Otto skips its MCP and TOOL lines.
+# loads, or Otto skips its MCP and TOOL lines. The requests in README.md are
+# 2024-11-05 requests, so the endpoint serves that revision rather than the
+# default 2026-07-28.
 app = Otto.new('routes', {
   mcp_enabled: true,
+  mcp_protocol_versions: '2024-11-05',
   auth_tokens: ['demo-token-123', 'another-token-456'],
   requests_per_minute: 60, # Rate limiting for the MCP endpoint
   tools_per_minute: 20,

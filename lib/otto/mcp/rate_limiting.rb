@@ -102,6 +102,10 @@ class Otto
         super
 
         register_endpoint(config[:mcp_http_endpoint], protocol_versions: config[:mcp_protocol_versions])
+        # The MCP throttles count these requests per IP address, at the
+        # endpoint's own limits. The general limit of 100 would otherwise
+        # apply to an endpoint whose path does not start with /_.
+        Otto::Security::RateLimiting::GeneralExemptions.register(:mcp) { |request| mcp_request?(request) }
         configure_mcp_rules(config)
       end
 
@@ -185,7 +189,12 @@ class Otto
         # endpoint that counts tool calls per caller passes false, and has no
         # tool call limit per IP address.
         tool_calls_limit = config.fetch(:tool_calls_per_minute, nil)
-        return if tool_calls_limit == false
+        if tool_calls_limit == false
+          # Rack::Attack keeps a throttle until one of the same name replaces
+          # it, so one an earlier configuration registered is removed.
+          Rack::Attack.throttles.delete(throttle_name('mcp_tool_calls', configured_endpoint))
+          return
+        end
 
         tool_calls_limit ||= 20
         max_body_bytes     = config[:mcp_max_body_bytes]

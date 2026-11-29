@@ -12,22 +12,31 @@ Added
 Changed
 -------
 
-- An MCP endpoint with an authenticator, whose ``caller_rate_limits`` is not
-  ``false``, defaults to ``requests_per_minute: 600`` and
-  ``tools_per_minute: false`` per IP address. Every caller of a hosted
-  client that reaches the endpoint from one address shared the limits of
-  ``60`` requests and ``20`` tool calls a minute, so one tenant could use up
-  another's. Tool calls are counted per caller and tenant.
-  ``tools_per_minute: false`` is accepted on any endpoint.
+- An MCP endpoint that counts each verified caller defaults to
+  ``requests_per_minute: 600`` and ``tools_per_minute: false`` per IP
+  address. Every caller of a hosted client that reaches the endpoint from one
+  address shared the limits of ``60`` requests and ``20`` tool calls a
+  minute, so one tenant could use up another's. Tool calls are counted per
+  caller and tenant. An endpoint that cannot count callers, for want of a
+  counter, keeps ``60`` and ``20``. ``tools_per_minute: false`` is accepted
+  on any endpoint, and ``Otto::MCP::Options.normalize`` leaves both out
+  unless they are given.
+
+- Requests to an MCP endpoint are left out of Otto's general throttle of
+  ``100`` requests a minute per IP address, which counted an endpoint whose
+  path does not start with ``/_`` and applied whenever it was lower than the
+  MCP limit.
 
 - A tool or resource handler that raises ``Otto::ForbiddenError``, such as
-  ``Otto::Security::AuthorizationError``, gets ``403`` and the JSON-RPC error
-  ``403`` with the error's message in ``data``, under both revisions, and the
-  audit outcome ``forbidden``. It got ``500`` and ``-32603``.
+  ``Otto::Security::AuthorizationError``, is answered as a route answers the
+  error: ``403``, or the status the application registered with
+  ``register_error_handler``, with that status as the JSON-RPC code and the
+  route's body in ``data``, under both revisions, and the audit outcome
+  ``forbidden``. It got ``500`` and ``-32603``.
 
-- A refused MCP token is logged: a request with no token at info, and a
-  token or credential the endpoint refuses as a warning. The token is not
-  logged.
+- A refused MCP token is logged: a request with no ``Authorization`` header
+  at info, and a header of another scheme, a malformed one or a refused token
+  as a warning. Neither the token nor the header is logged.
 
 Fixed
 -----

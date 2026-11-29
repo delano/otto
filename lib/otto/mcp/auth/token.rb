@@ -25,15 +25,17 @@ class Otto
           @tokens = Otto::Core::RedactedInspect.secret(Array(tokens).to_set).freeze
         end
 
-        # A refusal is logged: a request with no token at info, since it can
-        # be a client finding out that the endpoint needs one, and a token
-        # that matches none as a warning.
+        # A refusal is logged: a request with no credential at info, since it
+        # can be a client finding out that the endpoint needs one, and an
+        # Authorization header of another scheme or a token that matches none
+        # as a warning.
         def authenticate(env)
           token = extract_token(env)
-          return refused(:info, 'MCP request has no token', env) unless token
-          return true if valid_token?(token)
+          return true if token && valid_token?(token)
+          return refused(:warn, 'MCP token refused', env) if token
+          return refused(:info, 'MCP request has no token', env) if env['HTTP_AUTHORIZATION'].to_s.empty?
 
-          refused(:warn, 'MCP token refused', env)
+          refused(:warn, 'MCP Authorization header is not a usable token', env)
         end
 
         private

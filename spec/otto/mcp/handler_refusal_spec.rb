@@ -6,7 +6,8 @@ require 'spec_helper'
 
 # A tool or resource handler that refuses the caller with
 # Otto::Security::AuthorizationError, as a route handler does in Otto's
-# two-layer authorization, gets the 403 that error has elsewhere in Otto.
+# two-layer authorization, gets what that error gets from a route: Otto's 403,
+# or what the application registered for it.
 RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:disable RSpec/DescribeClass -- behaviour of both protocol handlers
   include_context 'with rack attack isolation'
   include_context 'with mcp 2026-07-28 requests'
@@ -34,6 +35,7 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
   def build_endpoint(protocol_versions)
     collected = entries
     create_minimal_otto.tap do |app|
+      yield app if block_given?
       app.enable_mcp!(protocol_versions: protocol_versions, http_endpoint: '/mcp', authenticator: authenticator,
         resource_uri: resource_uri, authorization_servers: ['https://auth.example.com'], enable_rate_limiting: false,
         caller_rate_limits: false, request_state_secret: 'request-state-secret-0123456789abcdef',
@@ -42,6 +44,9 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
         raise Otto::Security::AuthorizationError.new("Cannot delete another user's post", resource: 'Post', action: 'delete')
       end
       app.register_mcp_resource('posts/1', description: 'A post.') { raise Otto::ForbiddenError, 'Not your post' }
+      app.register_mcp_tool('stored_message', description: 'Refuse with stored bytes.', input_schema: { type: 'object' }) do
+        raise Otto::ForbiddenError, (+"Owned by caf\xE9").force_encoding(Encoding::UTF_8)
+      end
     end
   end
 
@@ -60,12 +65,13 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
     context "with #{version}" do
       let(:app) { build_endpoint(version) }
 
-      it 'answers a tool that refuses the caller with 403 and the error message' do
+      it 'answers a tool that refuses the caller with 403 and the body a route would have' do
         status, headers, body = instance_exec(app, 'tools/call', { 'name' => 'delete_post', 'arguments' => {} }, &send_call)
 
         expect(status).to eq(403)
         expect(headers).not_to have_key('www-authenticate')
-        expect(body['error']).to eq('code' => 403, 'message' => 'Forbidden', 'data' => "Cannot delete another user's post")
+        expect(body['error']).to eq('code' => 403, 'message' => 'Forbidden',
+          'data' => { 'error' => 'AuthorizationError', 'message' => "Cannot delete another user's post" })
         expect(body['id']).to eq(1)
       end
 
@@ -73,7 +79,32 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
         status, _headers, body = instance_exec(app, 'resources/read', { 'uri' => 'posts/1' }, &send_call)
 
         expect(status).to eq(403)
-        expect(body['error']).to eq('code' => 403, 'message' => 'Forbidden', 'data' => 'Not your post')
+        expect(body['error']).to eq('code' => 403, 'message' => 'Forbidden',
+          'data' => { 'error' => 'ForbiddenError', 'message' => 'Not your post' })
+      end
+
+      # An application that hides another tenant's objects registers the
+      # error as 404, and a route answers it that way.
+      it 'answers as the application registered the error for its routes' do
+        hiding = build_endpoint(version) do |built|
+          built.register_error_handler(Otto::Security::AuthorizationError, status: 404, log_level: :info) do |_error, _request|
+            { error: 'NotFound', message: 'Not found' }
+          end
+        end
+
+        status, _headers, body = instance_exec(hiding, 'tools/call', { 'name' => 'delete_post', 'arguments' => {} }, &send_call)
+
+        expect(status).to eq(404)
+        expect(body['error']).to eq('code' => 404, 'message' => 'Not Found', 'data' => { 'error' => 'NotFound', 'message' => 'Not found' })
+        expect(log.string.lines.grep(/MCP call refused by the handler/).first).to include('INFO')
+      end
+
+      it 'answers a message that is not valid UTF-8 with the bytes replaced' do
+        status, _headers, body = instance_exec(app, 'tools/call', { 'name' => 'stored_message', 'arguments' => {} }, &send_call)
+
+        expect(status).to eq(403)
+        expect(body.dig('error', 'data', 'message')).to eq("Owned by caf\uFFFD")
+        expect(entries.map { |entry| entry[:outcome] }).to eq(['forbidden'])
       end
 
       it 'records the outcome forbidden' do
@@ -91,6 +122,18 @@ RSpec.describe 'an MCP handler that raises Otto::ForbiddenError' do # rubocop:di
         expect(refusal.size).to eq(1)
         expect(refusal.first).to include('WARN', 'delete_post', 'client_a', 'Post', 'delete')
         expect(log.string).not_to include('ERROR', 'MCP tool call failed')
+      end
+
+      # The error's own resource is a type name, such as Post, and must not
+      # take the place of the URI the client read.
+      it 'logs the resource read beside the error\'s own context' do
+        error = Otto::Security::AuthorizationError.new('No', resource: 'Post', action: 'read')
+        app   = build_endpoint(version).tap { |built| built.register_mcp_resource('posts/2', description: 'B.') { raise error } }
+        instance_exec(app, 'resources/read', { 'uri' => 'posts/2' }, &send_call)
+
+        refusal = log.string.lines.grep(/MCP call refused by the handler/).first
+        expect(refusal).to match(%r{resource.{1,4}"posts/2"})
+        expect(refusal).to match(/refusal.{1,4}\{.*resource.{1,4}"Post"/)
       end
     end
   end

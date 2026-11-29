@@ -182,7 +182,8 @@ class Otto
           implied = context.scopes.flat_map { |scope| @implied_scopes.fetch(scope, []) } - context.scopes
           return context if implied.empty?
 
-          Context.new(**context.to_h, scopes: context.scopes + implied.uniq)
+          # The authenticator's own class, which may be a subclass of Context.
+          context.class.new(**context.to_h, scopes: context.scopes + implied.uniq)
         end
 
         def audience_accepted?(context, env)
@@ -206,15 +207,15 @@ class Otto
 
         # A request with no Authorization header is how a client learns where
         # to get a token, so it is logged at info. A header that is not a
-        # usable Bearer credential, and a token the authenticator refuses,
-        # are logged as warnings.
+        # usable Bearer token, whatever its scheme, and a token the
+        # authenticator refuses, are logged as warnings.
         #
         # @return [nil]
         def refused(env, message = nil)
-          if message.nil? && !self.class.presented?(env)
+          if message.nil? && env['HTTP_AUTHORIZATION'].to_s.empty?
             Otto.structured_log(:info, 'MCP request has no bearer token', Otto::LoggingHelpers.request_context(env))
           else
-            log_refusal(message || 'MCP bearer credential malformed', env, {})
+            log_refusal(message || 'MCP Authorization header is not a usable bearer token', env, {})
           end
           nil
         end

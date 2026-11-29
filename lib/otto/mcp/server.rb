@@ -107,6 +107,9 @@ class Otto
         # A hosted endpoint without a counter for its caller rate limits
         # does not boot, so this is read before anything changes.
         caller_limiter = CallerLimiter.for_endpoint(options, pending_cache_store(options))
+        # The limits per IP address default to what the endpoint can count:
+        # without a caller limiter, tool calls are counted per address.
+        options = options.merge(Options.per_ip_limits(options, caller_limits: !caller_limiter.nil?))
 
         # Before anything else changes: a hosted endpoint must not inherit a
         # tool or resource that was registered while nothing was checked.

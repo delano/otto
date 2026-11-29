@@ -75,6 +75,28 @@ RSpec.describe 'MCP implied_scopes' do # rubocop:disable RSpec/DescribeClass -- 
     end
   end
 
+  # An authenticator may return a subclass of Context with methods of its
+  # own that handlers call.
+  it 'keeps the class of the context the authenticator returned' do
+    tenant_context = Class.new(Otto::MCP::Auth::Context) { def org_admin? = true }
+    uri            = resource_uri
+    seen           = []
+    app = create_minimal_otto.tap do |built|
+      built.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', enable_rate_limiting: false, caller_rate_limits: false,
+        authenticator: lambda { |_token, _env|
+          tenant_context.new(subject: 'cust_1', scopes: 'files', audience: uri, issuer: 'https://auth.example.com')
+        },
+        resource_uri: uri, authorization_servers: ['https://auth.example.com'], implied_scopes: { 'files' => 'files:read' })
+      built.register_mcp_tool('read_file', description: 'Read a file.', input_schema: { type: 'object' }, scopes: ['files:read']) do |_a, env|
+        seen << [env['otto.mcp.auth'].class, env['otto.mcp.auth'].org_admin?, env['otto.mcp.auth'].scopes]
+        'contents'
+      end
+    end
+
+    expect(call_tool(app, 'read_file', 'token-files')).to eq(200)
+    expect(seen).to eq([[tenant_context, true, %w[files files:read]]])
+  end
+
   it 'leaves exact matching alone without the option' do
     app = create_minimal_otto.tap do |plain|
       plain.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', authenticator: authenticator,

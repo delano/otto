@@ -55,6 +55,13 @@ RSpec.describe Otto::MCP::Auth::TokenMiddleware do
       expect(logged[:warn]).to be_empty
     end
 
+    it 'is logged as a warning for an Authorization header of another scheme, without its value' do
+      expect(middleware.call(mcp_env('HTTP_AUTHORIZATION' => 'Basic dXNlcjpwYXNzd29yZA==')).first).to eq(401)
+      expect(logged[:warn].join).to include('MCP Authorization header is not a usable token')
+      expect(logged[:info].join).not_to include('MCP')
+      expect(logged.values.join).not_to include('dXNlcjpwYXNzd29yZA==')
+    end
+
     it 'is logged as a warning for a token that matches none, without the token' do
       expect(middleware.call(mcp_env('HTTP_AUTHORIZATION' => 'Bearer wrong-token')).first).to eq(401)
       expect(logged[:warn].join).to include('MCP token refused')

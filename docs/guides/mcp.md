@@ -567,11 +567,20 @@ this object is for the handler to decide, as in Otto's
 `env['otto.mcp.auth']` and check ownership before acting.
 
 A handler that raises `Otto::Security::AuthorizationError`, or any other
-`Otto::ForbiddenError`, gets what it gets from a route: `403`, here with the
-JSON-RPC error `403` (`Forbidden`) and the error's message in `data`. There is
-no `WWW-Authenticate` challenge, since no scope would help. Otto logs a
-warning with the tool or resource, the client ID and the error's
-`to_log_data`, and the [audit](#audit-log) outcome is `forbidden`. Raise
+`Otto::ForbiddenError`, gets what the same error gets from a route:
+
+- **Status.** Otto's own registration gives `403`. A status the application
+  registered with `register_error_handler` replaces it, for example `404` to
+  hide another tenant's objects. The JSON-RPC code is the status, and the
+  message is its reason phrase, such as `Forbidden`.
+- **`data`.** The body the route would have: the Hash the registered block
+  returns, or `{ "error": "AuthorizationError", "message": "..." }`. Invalid
+  UTF-8 in it is replaced with U+FFFD.
+- **Log.** A line at the registered level, `warn` by default, with the tool
+  or resource, the client ID and the error's `to_log_data` under `refusal`.
+- **Audit.** The [audit](#audit-log) outcome is `forbidden`.
+
+There is no `WWW-Authenticate` challenge, since no scope would help. Raise
 `Otto::MCP::ToolError` instead for a refusal the model should read as a tool
 result.
 
@@ -607,7 +616,8 @@ otto.enable_mcp!(
   ends.
 - A token with `files:read` is granted nothing broader.
 - The `Context` in `env['otto.mcp.auth']` has the granted scopes and the scopes
-  they imply, so a handler checks the same scopes Otto checks.
+  they imply, so a handler checks the same scopes Otto checks. It is of the
+  class the authenticator returned, which can be a subclass of `Context`.
 - Each key and value is an OAuth scope token. Anything else, or a Hash that is
   empty, raises `ArgumentError` at boot.
 
@@ -1163,9 +1173,10 @@ secret link the model was given, so it is written as `[unregistered]`, with
 the outcome `invalid_request`. A request refused before the call starts has no
 audit line. Lists and `server/discover` have none either. Of those refusals:
 
-- Authentication logs a request that sent no token at info, since that is how
-  a client learns where to get one, and a token or credential it refuses as a
-  warning. The token is not logged.
+- Authentication logs a request with no `Authorization` header at info, since
+  that is how a client learns where to get a token. It logs a header that is
+  not a usable Bearer token, whatever its scheme, and a token it refuses, as
+  warnings. Neither the token nor the header is logged.
 - The `Origin` check, the [body limit](#request-body-size), a
   [caller rate limit](#limits-per-caller) and a failing counter log a
   warning.
@@ -1212,8 +1223,8 @@ Strings. Providing two spellings of one option with different values raises
 | `auth_tokens` | `mcp_auth_tokens` | `[]` | String or array of bearer tokens. |
 | `enable_validation` | `mcp_validation` | `true` | Validates the JSON-RPC request envelope. |
 | `enable_rate_limiting` | `mcp_rate_limiting` | `true` | Enables MCP rate-limit configuration. |
-| `requests_per_minute` | `mcp_requests_per_minute` | `60`, or `600` with [limits per caller](#limits-per-caller) | Per-client-IP limit for all MCP endpoint requests. |
-| `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20`, or `false` with [limits per caller](#limits-per-caller) | Additional per-client-IP limit for `tools/call`. `false` turns it off. |
+| `requests_per_minute` | `mcp_requests_per_minute` | `60`, or `600` when the endpoint counts [each caller](#limits-per-caller) | Per-client-IP limit for all MCP endpoint requests. |
+| `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20`, or `false` when the endpoint counts [each caller](#limits-per-caller) | Additional per-client-IP limit for `tools/call`. `false` turns it off. |
 | `allow_unauthenticated` | `mcp_allow_unauthenticated` | `false` | Acknowledges an intentionally open endpoint. |
 | `protocol_versions` | `mcp_protocol_versions` | `'2026-07-28'` | String or array of the revisions to serve. `'2024-11-05'` is served only when named; hosted refuses it. |
 | `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. Otto's `#inspect` output shows it as `[REDACTED]`. |
@@ -1259,13 +1270,20 @@ to `requests_per_minute`, not a replacement.
 The limits per IP address count every request before the caller is known. A
 hosted MCP client usually reaches the endpoint from a few shared addresses, so
 every caller behind one address shares them, and one caller can use up the
-others'. An endpoint with [limits per caller](#limits-per-caller) therefore
-defaults to `600` requests a minute per address, five times the default
-request limit per caller, and to `tools_per_minute: false`: tool calls are
-counted per caller and tenant only. The limit per address stays, as a guard
-against a flood of requests that the authenticator would otherwise have to
-verify. Set `requests_per_minute` to what the busiest address needs, or set
+others'. An endpoint that counts [each caller](#limits-per-caller), which
+needs an authenticator and a counter, therefore defaults to `600` requests a
+minute per address, five times the default request limit per caller, and to
+`tools_per_minute: false`: tool calls are counted per caller and tenant only.
+An endpoint that cannot count callers keeps `60` and `20`, so its tool calls
+are always limited. The limit per address stays, as a guard against a flood
+of requests that the authenticator would otherwise have to verify. Set
+`requests_per_minute` to what the busiest address needs, or set
 `enable_rate_limiting: false` and limit addresses in front of Otto.
+
+Requests to an MCP endpoint are left out of Otto's general throttle of 100
+requests a minute per address, whatever the endpoint's path, so the MCP
+limits are the ones that apply to them. The general throttle still counts
+the application's other paths.
 
 The guards run in this order:
 
@@ -1447,7 +1465,7 @@ they have an empty body, so only their HTTP status applies there (see
 | `arguments` of a `tools/call` that is not an object, `null` and `false` included | `400`, `-32602`; the handler does not run |
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
-| Handler raises `Otto::ForbiddenError`, such as `Otto::Security::AuthorizationError` | `403`, `403` (`Forbidden`) with the error's message in `data`, and no challenge |
+| Handler raises `Otto::ForbiddenError`, such as `Otto::Security::AuthorizationError` | `403`, `403` (`Forbidden`), or the status the application registered for the error; the route's body in `data`, and no challenge |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | Input request URL not sent | `500`, `-32603`; the reason is logged, the URL is not |
 | Request body larger than `max_body_bytes` | `413`, `413` (`Content Too Large`) |

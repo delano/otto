@@ -11,8 +11,6 @@ RSpec.describe Otto::MCP::Options do
                 auth_tokens: [],
           enable_validation: true,
        enable_rate_limiting: true,
-        requests_per_minute: 60,
-           tools_per_minute: 20,
       allow_unauthenticated: false,
     }
   end
@@ -70,8 +68,10 @@ RSpec.describe Otto::MCP::Options do
       end
     end
 
+    # The limits per IP address have no entry in the defaults: they depend
+    # on whether the endpoint counts callers, which Server#enable! learns.
     it 'declares exactly these canonical options' do
-      expect(described_class::OPTION_ALIASES.keys).to match_array(defaults.keys)
+      expect(described_class::OPTION_ALIASES.keys).to match_array(defaults.keys + %i[requests_per_minute tools_per_minute])
     end
 
     %i[endpoint validation rate_limiting].each do |generic|

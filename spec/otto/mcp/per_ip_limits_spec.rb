@@ -32,44 +32,63 @@ RSpec.describe 'MCP limits per IP address beside the limits per caller' do # rub
     Otto.logger = previous
   end
 
-  def normalize(**options)
-    Otto::MCP::Options.normalize(**options).slice(:requests_per_minute, :tools_per_minute)
+  # The limits per IP address the endpoint publishes to its Rack::Attack
+  # throttles.
+  def per_ip_limits(**options)
+    app = create_minimal_otto
+    app.enable_mcp!(**options)
+    app.security_config.rate_limiting_config.slice(:mcp_requests_per_minute, :tool_calls_per_minute)
   end
 
   describe 'the defaults' do
     it 'are 60 requests and 20 tool calls a minute without an authenticator' do
-      expect(normalize(allow_unauthenticated: true)).to eq(requests_per_minute: 60, tools_per_minute: 20)
+      expect(per_ip_limits(allow_unauthenticated: true)).to eq(mcp_requests_per_minute: 60, tool_calls_per_minute: 20)
     end
 
-    it 'are 600 requests a minute and no tool call limit with an authenticator' do
-      expect(normalize(authenticator: authenticator)).to eq(requests_per_minute: 600, tools_per_minute: false)
+    it 'are 600 requests a minute and no tool call limit with caller limits' do
+      expect(per_ip_limits(authenticator: authenticator, rate_limit_counter: MCPTestCounter.new))
+        .to eq(mcp_requests_per_minute: 600, tool_calls_per_minute: false)
     end
 
     it 'are 60 and 20 with an authenticator and caller_rate_limits: false' do
-      expect(normalize(authenticator: authenticator, caller_rate_limits: false))
-        .to eq(requests_per_minute: 60, tools_per_minute: 20)
+      expect(per_ip_limits(authenticator: authenticator, caller_rate_limits: false))
+        .to eq(mcp_requests_per_minute: 60, tool_calls_per_minute: 20)
+    end
+
+    # Without a counter the endpoint cannot count callers, and the tool
+    # calls are counted per address. The specification lists "Rate limit
+    # tool invocations" among what servers MUST do
+    # (2026-07-28/server/tools.mdx:794-797).
+    it 'are 60 and 20 with an authenticator but no counter for the caller limits' do
+      Rack::Attack.cache.store = nil # restored by the isolation context
+
+      expect(per_ip_limits(authenticator: authenticator)).to eq(mcp_requests_per_minute: 60, tool_calls_per_minute: 20)
+      expect(log.string).to include('does not limit callers')
     end
 
     it 'give way to a value the application sets, in any spelling' do
-      expect(normalize(authenticator: authenticator, requests_per_minute: 90, tool_calls_per_minute: 30))
-        .to eq(requests_per_minute: 90, tools_per_minute: 30)
-      expect(Otto::MCP::Options.normalize({ mcp_authenticator: authenticator, mcp_tool_calls_per_minute: 5 }, :constructor))
-        .to include(requests_per_minute: 600, tools_per_minute: 5)
+      expect(per_ip_limits(authenticator: authenticator, rate_limit_counter: MCPTestCounter.new, requests_per_minute: 90,
+        tool_calls_per_minute: 30)).to eq(mcp_requests_per_minute: 90, tool_calls_per_minute: 30)
+
+      app = Otto.new(nil, mcp_http: true, mcp_authenticator: authenticator, mcp_rate_limit_counter: MCPTestCounter.new,
+        mcp_tool_calls_per_minute: 5)
+      expect(app.security_config.rate_limiting_config).to include(mcp_requests_per_minute: 600, tool_calls_per_minute: 5)
     end
 
-    it 'are the same after the canonical hash is normalized again' do
-      canonical = Otto::MCP::Options.normalize(authenticator: authenticator)
-
-      expect(Otto::MCP::Options.normalize(canonical)).to eq(canonical)
+    it 'are left out of the canonical options unless given' do
+      expect(Otto::MCP::Options.normalize(authenticator: authenticator)).not_to include(:requests_per_minute, :tools_per_minute)
     end
   end
 
   it 'accepts tools_per_minute: false on any endpoint' do
-    expect(normalize(allow_unauthenticated: true, tools_per_minute: false)).to eq(requests_per_minute: 60, tools_per_minute: false)
-    expect { normalize(tools_per_minute: true) }.to raise_error(ArgumentError, /tools_per_minute must be a positive Integer or false/)
+    expect(per_ip_limits(allow_unauthenticated: true, tools_per_minute: false))
+      .to eq(mcp_requests_per_minute: 60, tool_calls_per_minute: false)
+    expect { Otto::MCP::Options.normalize(tools_per_minute: true) }
+      .to raise_error(ArgumentError, /tools_per_minute must be a positive Integer or false/)
   end
 
   it 'registers no tool call throttle per IP address for tool_calls_per_minute: false' do
+    Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/mcp', mcp_requests_per_minute: 5, tool_calls_per_minute: 3)
     Otto::MCP::RateLimiter.configure_rack_attack!(mcp_http_endpoint: '/mcp', mcp_requests_per_minute: 5, tool_calls_per_minute: false)
 
     expect(Rack::Attack.throttles.keys).to include('mcp_requests:/mcp')
@@ -77,6 +96,10 @@ RSpec.describe 'MCP limits per IP address beside the limits per caller' do # rub
   end
 
   describe 'two tenants whose client reaches a hosted endpoint from one address' do
+    # Throttles are process-global, and another spec's can still be
+    # registered. The isolation context restores them afterwards.
+    before { Rack::Attack.throttles.clear }
+
     let(:app) do
       Rack::Attack.cache.store = RackAttackTestStore.new
       otto = create_minimal_otto.tap do |built|
@@ -99,11 +122,35 @@ RSpec.describe 'MCP limits per IP address beside the limits per caller' do # rub
       app.call(env).first
     end
 
+    def request(path, token: nil)
+      env = path == '/mcp' ? modern_env('tools/list', {}, token: token) : Rack::MockRequest.env_for(path)
+      env['REMOTE_ADDR'] = '203.0.113.7'
+      app.call(env).first
+    end
+
     it 'do not use up each other\'s tool calls' do
       statuses = Array.new(21) { tool_call('token-org1') }
 
       expect(statuses.tally).to eq(200 => 20, 429 => 1)
       expect(tool_call('token-org2')).to eq(200)
+    end
+
+    # Otto's general throttle allows 100 requests a minute per address on
+    # every path outside /_, which the endpoint at /mcp is.
+    it 'are not limited by Otto\'s general limit per address' do
+      statuses = Array.new(150) { |index| request('/mcp', token: index.even? ? 'token-org1' : 'token-org2') }
+
+      expect(statuses.tally).to eq(200 => 150)
+    end
+
+    # Rack::Attack counts in the 60-second period of Time.now, so the clock
+    # stands still here: a new period would start the count again.
+    it 'leave the general limit per address on the application\'s other paths' do
+      allow(Time).to receive(:now).and_return(Time.at(1_800_000_030))
+      statuses = Array.new(101) { request('/elsewhere') }
+
+      expect(statuses.last).to eq(429)
+      expect(statuses.count(429)).to eq(1)
     end
   end
 end

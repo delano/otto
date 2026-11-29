@@ -84,8 +84,18 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
 
       it 'is logged as a warning for a Bearer credential that is not a token' do
         expect(auth.authenticate(env_with('Bearer two words'))).to be_nil
-        expect(logged[:warn].join).to include('MCP bearer credential malformed')
+        expect(logged[:warn].join).to include('MCP Authorization header is not a usable bearer token')
         expect(logged[:warn].join).not_to include('two words')
+      end
+
+      it 'is logged as a warning for an Authorization header of another scheme, without its value' do
+        ['Basic dXNlcjpwYXNzd29yZA==', 'Token sekret-value'].each do |header|
+          expect(auth.authenticate(env_with(header))).to be_nil
+        end
+
+        expect(logged[:warn].grep(/MCP Authorization header is not a usable bearer token/).size).to eq(2)
+        expect(logged[:info].join).not_to include('MCP')
+        expect(logged.values.join).not_to include('dXNlcjpwYXNzd29yZA==', 'sekret-value')
       end
 
       it 'is logged as a warning for a token the authenticator refuses, without the token' do

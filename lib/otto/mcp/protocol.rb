@@ -10,6 +10,7 @@ require_relative 'auth/bearer'
 require_relative 'call'
 require_relative 'error_response'
 require_relative 'errors'
+require_relative 'handler_refusal'
 require_relative 'json_body'
 require_relative 'registry'
 require_relative 'settings'
@@ -159,10 +160,8 @@ class Otto
         [403, { 'content-type' => 'application/json', 'www-authenticate' => challenge }, [JSON.generate(body.compact)]]
       end
 
-      # HTTP 403 for a handler that raised Otto::ForbiddenError, such as
-      # Otto::Security::AuthorizationError, as Otto answers one raised in a
-      # route. The message is the handler's and is returned, as Otto returns
-      # it from a route. There is no challenge, since no scope would help.
+      # The answer to a handler that raised Otto::ForbiddenError. See
+      # {Otto::MCP::HandlerRefusal}.
       #
       # @param id [String, Integer, nil] JSON-RPC id of the request
       # @param error [Otto::ForbiddenError]
@@ -171,12 +170,7 @@ class Otto
       # @return [Array] Rack response
       # @api private
       def forbidden_response(id, error, env, target)
-        details = error.respond_to?(:to_log_data) ? error.to_log_data : { error: error.message }
-        Otto.structured_log(:warn, 'MCP call refused by the handler',
-          Otto::LoggingHelpers.request_context(env).merge(target).merge(client_id: caller_in(env)&.client_id).merge(details))
-
-        body = { jsonrpc: '2.0', id: id, error: { code: FORBIDDEN, message: 'Forbidden', data: error.message } }
-        [403, { 'content-type' => 'application/json' }, [JSON.generate(body.compact)]]
+        HandlerRefusal.response(@otto, id, error, env, target.merge(client_id: caller_in(env)&.client_id))
       end
 
       # Log a handler failure without the exception's message, which can contain

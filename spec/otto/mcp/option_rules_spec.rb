@@ -4,9 +4,9 @@
 
 require 'spec_helper'
 
-# The options that select protocol revisions and the authenticator.
-# spec/otto/mcp/options_spec.rb covers the options that predate them, and
-# pins the canonical hash those produce.
+# The options that select protocol revisions, the authenticator and the
+# hosted profile. spec/otto/mcp/options_spec.rb covers the options that
+# predate them, and pins the canonical hash those produce.
 RSpec.describe Otto::MCP::OptionRules do
   let(:authenticator) { ->(_token, _env) {} }
   let(:protected_endpoint) do
@@ -60,10 +60,10 @@ RSpec.describe Otto::MCP::OptionRules do
     end
 
     it 'leaves an application free to keep such options of its own while MCP is off' do
-      otto = Otto.new(nil, instructions: 123, allowed_origins: :any)
+      otto = Otto.new(nil, instructions: 123, hosted: 'eu-west', allowed_origins: :any)
 
       expect(otto.mcp_server).to be_nil
-      expect(otto.option).to include(instructions: 123, allowed_origins: :any)
+      expect(otto.option).to include(instructions: 123, hosted: 'eu-west', allowed_origins: :any)
     end
 
     it 'still refuses an unknown mcp_ spelling' do
@@ -161,6 +161,39 @@ RSpec.describe Otto::MCP::OptionRules do
       expect { norm(protected_endpoint.merge(authorization_servers: [])) }.to raise_error(ArgumentError, /authorization_servers must be/)
       expect { norm(protected_endpoint.merge(authorization_servers: ['auth.example.com'])) }
         .to raise_error(ArgumentError, /authorization_servers must be an absolute/)
+    end
+  end
+
+  describe 'hosted' do
+    let(:hosted) { protected_endpoint.merge(hosted: true) }
+
+    it 'serves 2026-07-28 unless told otherwise' do
+      expect(norm(hosted)[:protocol_versions]).to eq(%w[2026-07-28])
+    end
+
+    it 'refuses a revision that opens with initialize' do
+      expect { norm(hosted.merge(protocol_versions: %w[2026-07-28 2024-11-05])) }
+        .to raise_error(ArgumentError, /hosted: true serves 2026-07-28 only, got protocol_versions 2024-11-05/)
+    end
+
+    it 'names everything that is missing' do
+      expect { norm(hosted: true) }
+        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers')
+    end
+
+    it 'refuses static tokens and an acknowledged open endpoint' do
+      expect { norm(hosted.merge(auth_tokens: ['t'])) }.to raise_error(ArgumentError, /cannot both be set/)
+      expect { norm(hosted.merge(allow_unauthenticated: true)) }.to raise_error(ArgumentError, /contradict/)
+    end
+
+    it 'must be exactly true or false' do
+      expect { norm(hosted: 'true') }.to raise_error(ArgumentError, /hosted must be true or false/)
+    end
+
+    it 'is idempotent under the scope enable! applies' do
+      once = norm(hosted)
+
+      expect(norm(once, :explicit)).to eq(once)
     end
   end
 

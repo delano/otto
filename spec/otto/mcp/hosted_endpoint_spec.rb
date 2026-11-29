@@ -1,0 +1,179 @@
+# spec/otto/mcp/hosted_endpoint_spec.rb
+#
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+# What hosted: true adds to an MCP endpoint with an authenticator: the
+# options it refuses to boot without, the tools and resources it refuses,
+# and the request it refuses when no verified caller reached the protocol
+# handler. spec/otto/mcp/authorized_endpoint_spec.rb covers the behaviour it
+# shares with any 2026-07-28 endpoint that has an authenticator.
+RSpec.describe 'a hosted MCP endpoint' do # rubocop:disable RSpec/DescribeClass -- end-to-end behaviour of several classes
+  include_context 'with rack attack isolation'
+  include_context 'with mcp 2026-07-28 requests'
+
+  let(:resource_uri) { 'https://mcp.example.com/mcp' }
+  let(:log)          { StringIO.new }
+
+  let(:authenticator) do
+    uri = resource_uri
+    lambda do |token, _env|
+      Otto::MCP::Auth::Context.new(subject: 'cust_reader', client_id: 'client_a', scopes: 'handoff:read', audience: uri) if token == 'token-reader'
+    end
+  end
+  let(:hosted_options) do
+    { hosted: true, http_endpoint: '/mcp', authenticator: authenticator, resource_uri: resource_uri,
+      authorization_servers: ['https://auth.example.com'], scopes_supported: %w[handoff:read],
+      request_state_secret: 'request-state-secret-0123456789abcdef', enable_rate_limiting: false }
+  end
+  let(:otto) { build_hosted }
+
+  around do |example|
+    previous    = Otto.logger
+    Otto.logger = Logger.new(log)
+    example.run
+  ensure
+    Otto.logger = previous
+  end
+
+  def build_hosted(**overrides)
+    create_minimal_otto.tap { |app| app.enable_mcp!(**hosted_options, **overrides) }
+  end
+
+  def call(method_name, params = {}, token: 'token-reader', **)
+    modern_call(otto, method_name, params, token: token, **)
+  end
+
+  describe 'enabling' do
+    it 'requires an authenticator, a resource URI and authorization servers' do
+      expect { create_minimal_otto.enable_mcp!(hosted: true) }
+        .to raise_error(ArgumentError, 'MCP hosted: true requires authenticator, resource_uri, authorization_servers')
+    end
+
+    it 'serves 2026-07-28 only' do
+      expect(otto.mcp_server.protocol.settings.protocol_versions).to eq(%w[2026-07-28])
+      expect(otto.mcp_server).to be_hosted
+    end
+
+    it 'does not warn that the endpoint is unauthenticated' do
+      otto
+
+      expect(log.string).not_to include('enabled without authentication')
+    end
+
+    it 'can be enabled from Otto.new with the mcp_ spellings' do
+      app = Otto.new(nil, mcp_enabled: true, mcp_hosted: true, mcp_endpoint: '/mcp', mcp_authenticator: authenticator,
+        mcp_resource_uri: resource_uri, mcp_authorization_servers: ['https://auth.example.com'], mcp_rate_limiting: false)
+
+      expect(app.mcp_server).to be_hosted
+      expect(modern_call(app, 'server/discover', {}, token: 'token-reader')[0]).to eq(200)
+    end
+  end
+
+  describe 'registering tools and resources' do
+    let(:definition) { { description: 'A tool.', input_schema: { type: 'object' }, output_schema: { type: 'object' }, scopes: [] } }
+
+    it 'requires a tool to state its output schema and its scopes' do
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition.except(:output_schema, :scopes)) }
+        .to raise_error(ArgumentError, /must state output_schema: and scopes:.*scopes: \[\] admits every authenticated caller/)
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition.except(:scopes)) }
+        .to raise_error(ArgumentError, /must state scopes:/)
+    end
+
+    it 'treats a nil output schema or nil scopes as not stated' do
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, output_schema: nil) }
+        .to raise_error(ArgumentError, /must state output_schema:/)
+      expect { otto.register_mcp_tool('t', ->(_a, _e) {}, **definition, scopes: nil) }
+        .to raise_error(ArgumentError, /must state scopes:/)
+      expect { otto.register_mcp_resource('docs/a', -> { 'a' }, description: 'A', scopes: nil) }
+        .to raise_error(ArgumentError, /must state scopes:/)
+    end
+
+    it 'refuses a tool or resource handed straight to the registry without those statements' do
+      registry = otto.mcp_server.protocol.registry
+
+      expect { registry.register_tool('legacy', 'Legacy', {}, 'TestMCPTool.echo') }
+        .to raise_error(ArgumentError, /must be declared with register_mcp_tool/)
+      expect { registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { 'a' }) }
+        .to raise_error(ArgumentError, /must state scopes:/)
+    end
+
+    # Route lines load into a server that exists but is not enabled yet, for
+    # example with mcp_http: false. Enabling it as hosted afterwards must not
+    # adopt them.
+    it 'refuses to be enabled over tools or resources that were registered first' do
+      routes = create_test_routes_file('early_mcp_routes.txt', [
+                                         'POST /mcp/echo TOOL echo TestMCPTool.echo',
+                                         'GET /mcp/users MCP users TestMCPTool.echo',
+                                       ])
+      app = Otto.new(routes, mcp_enabled: true, mcp_http: false)
+
+      expect { app.enable_mcp!(**hosted_options) }
+        .to raise_error(ArgumentError, /hosted: true must be enabled before any tool or resource is registered\. Already registered: echo, users/)
+      expect(app.mcp_server).not_to be_enabled
+    end
+
+    it 'accepts scopes: [] as an explicit statement that any authenticated caller may use the tool' do
+      otto.register_mcp_tool('whoami', ->(_a, env) { { subject: env['otto.mcp.auth'].subject } }, **definition)
+
+      expect(call('tools/call', { 'name' => 'whoami' }, token: 'token-reader')[2].dig('result', 'structuredContent'))
+        .to eq('subject' => 'cust_reader')
+    end
+
+    it 'requires a resource to state its scopes' do
+      expect { otto.register_mcp_resource('docs/a', -> { 'a' }, description: 'A') }.to raise_error(ArgumentError, /must state scopes:/)
+    end
+
+    it 'refuses a TOOL route line, which cannot state schemas or scopes' do
+      routes = create_test_routes_file('hosted_mcp_tool_routes.txt', ['POST /mcp/echo TOOL echo TestMCPTool.echo'])
+
+      expect { otto.load(routes) }.to raise_error(Otto::RouteDefinitionError, /TOOL route "echo" cannot be loaded on a hosted MCP endpoint/)
+    end
+
+    it 'refuses an MCP resource route line' do
+      routes = create_test_routes_file('hosted_mcp_resource_routes.txt', ['GET /mcp/users MCP users TestMCPTool.echo'])
+
+      expect { otto.load(routes) }.to raise_error(Otto::RouteDefinitionError, /MCP route "users" cannot be loaded/)
+    end
+
+    # Otto freezes its configuration at the first request. Under RSpec that
+    # step is skipped, so the example takes it explicitly.
+    it 'cannot change once the configuration is frozen' do
+      app = Otto.new
+      app.enable_mcp!(**hosted_options)
+      app.freeze_configuration!
+
+      expect { app.register_mcp_tool('late', ->(_a, _e) {}, **definition) }.to raise_error(FrozenError)
+      expect { app.mcp_server.define_tool('late', ->(_a, _e) {}, **definition) }.to raise_error(FrozenError)
+      expect { app.mcp_server.protocol.registry.add_tool(Otto::MCP::Tool.new(name: 'late', handler: ->(_a, _e) {}, **definition)) }
+        .to raise_error(FrozenError)
+      expect(modern_call(app, 'tools/list', {}, token: 'token-reader')[0]).to eq(200)
+    end
+  end
+
+  describe 'a request that reaches the protocol handler without a verified caller' do
+    it 'refuses to serve a request the authentication middleware did not vouch for' do
+      env = modern_env('tools/list', {}, token: 'token-reader')
+      env['otto.mcp.auth'] = nil
+      status, headers, = otto.mcp_server.protocol.handle_request(env)
+
+      expect(status).to eq(401)
+      expect(headers['www-authenticate']).to include('resource_metadata=')
+    end
+
+    it 'does not accept a context that its own authenticator did not produce on this request' do
+      forged   = Otto::MCP::Auth::Context.new(subject: 'cust_forged', scopes: 'handoff:read', audience: resource_uri)
+      protocol = otto.mcp_server.protocol
+
+      unvouched = modern_env('tools/list')
+      unvouched['otto.mcp.auth'] = forged
+      expect(protocol.handle_request(unvouched).first).to eq(401)
+
+      other_endpoint = modern_env('tools/list')
+      other_endpoint['otto.mcp.auth']         = forged
+      other_endpoint['otto.mcp.auth.voucher'] = build_hosted.mcp_server.protocol.settings.auth
+      expect(protocol.handle_request(other_endpoint).first).to eq(401)
+    end
+  end
+end

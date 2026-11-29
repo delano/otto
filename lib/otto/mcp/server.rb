@@ -99,12 +99,17 @@ class Otto
         Validator.ensure_available! if options[:enable_validation]
         Otto::Security::RateLimiting.ensure_available! if options[:enable_rate_limiting]
 
+        # Before anything else changes: a hosted endpoint must not inherit a
+        # tool or resource that was registered while nothing was checked.
+        @protocol.registry.require_declarations! if options.fetch(:hosted, false)
+
         @enabled               = true
         @http_endpoint         = options[:http_endpoint]
         @auth_tokens           = Otto::Core::RedactedInspect.secret(options[:auth_tokens])
         @enable_validation     = options[:enable_validation]
         @enable_rate_limiting  = options[:enable_rate_limiting]
         @allow_unauthenticated = options[:allow_unauthenticated]
+        @hosted                = options.fetch(:hosted, false)
         @authenticator         = build_authenticator(options)
 
         @protected_resource_metadata = build_protected_resource_metadata(options)
@@ -131,6 +136,12 @@ class Otto
 
       def enabled?
         @enabled
+      end
+
+      # @return [Boolean] true when the endpoint was enabled with
+      #   +hosted: true+
+      def hosted?
+        @hosted == true
       end
 
       private
@@ -307,6 +318,7 @@ class Otto
 
         Settings.new(
           protocol_versions: versions,
+          hosted: hosted?,
           auth: @authenticator,
           server_info: options.fetch(:server_info, defaults.server_info),
           instructions: options[:instructions],

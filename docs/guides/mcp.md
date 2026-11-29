@@ -19,6 +19,8 @@ newer options add:
   a verified caller and per-tool scopes.
 - [Serve MCP 2026-07-28](#serve-mcp-2026-07-28): the revision without an
   `initialize` handshake.
+- [Hosted endpoints](#hosted-endpoints): one option that refuses to boot
+  without the settings a public endpoint needs.
 - [Ask the person for input through a page](#ask-the-person-for-input-through-a-page):
   a tool that sends the person to a URL instead of taking a secret through
   the conversation.
@@ -211,8 +213,8 @@ String that names a class method, such as `'AppMCP.create_user'`. It receives
 | --- | --- | --- |
 | `description:` | yes | Shown to the client and the model. |
 | `input_schema:` | yes | JSON Schema for `arguments`. Its root `type` must be `object`. |
-| `output_schema:` | no | JSON Schema for the handler's return value. |
-| `scopes:` | no | Scopes a caller must have. See [scopes](#require-scopes-for-a-tool-or-resource). |
+| `output_schema:` | on a hosted endpoint | JSON Schema for the handler's return value. |
+| `scopes:` | on a hosted endpoint | Scopes a caller must have. See [scopes](#require-scopes-for-a-tool-or-resource). |
 | `title:` | no | Display name. |
 | `annotations:` | no | Behavior hints such as `readOnlyHint`, passed to the client unchanged. |
 
@@ -614,6 +616,54 @@ client-to-server notifications, sampling, roots, MCP logging, form-mode
 elicitation or `x-mcp-header`. It declares no `listChanged` capability. A
 `cursor` on a list request gets `-32602`, because Otto never issues one.
 
+## Hosted endpoints
+
+`hosted: true` is for an endpoint that people outside your organization
+connect their own MCP clients to. It makes the application refuse to boot
+unless the endpoint has everything in the table below.
+
+```ruby
+otto = Otto.new
+otto.enable_mcp!(
+  hosted: true,
+  http_endpoint: '/mcp',
+  authenticator: verifier,
+  resource_uri: 'https://mcp.example.com/mcp',
+  authorization_servers: ['https://auth.example.com'],
+  scopes_supported: ['handoff:read'],
+  allowed_origins: [],
+  request_state_secret: ENV.fetch('MCP_REQUEST_STATE_SECRET'),
+  server_info: { name: 'Example', version: '1.4.0' },
+)
+```
+
+| Requirement | Reason |
+| --- | --- |
+| `authenticator:` | Every request has a verified caller. `auth_tokens:` and `allow_unauthenticated: true` are refused. |
+| `resource_uri:` and `authorization_servers:` | A token must have been issued for this endpoint, and a client must be able to find where to get one. |
+| `2026-07-28` only | `protocol_versions` defaults to it, and a list that includes `2024-11-05` is refused. |
+| Every tool states `output_schema:` and `scopes:` | Nothing a tool returns is unchecked, and no tool is open to every caller by omission. `scopes: []` states that any authenticated caller may use the tool. |
+| Every resource states `scopes:` | As for tools. |
+| No `MCP` or `TOOL` route lines | A route line has no place for schemas or scopes. Loading one raises `Otto::RouteDefinitionError`. Use `register_mcp_tool` and `register_mcp_resource`. |
+| Enabled before anything is registered | `enable_mcp!(hosted: true)` raises if a tool or resource is already registered, for example from a routes file loaded with `mcp_http: false`. |
+
+`output_schema: nil` and `scopes: nil` count as not stated. The registry of a
+hosted endpoint applies the same rules to anything handed to it directly.
+
+### What remains the application's work
+
+- Verifying tokens, as described above.
+- Deciding whether this caller may act on this object. Scopes do not express
+  ownership.
+- The page behind a URL input request, including the check that the person
+  who opened it is the caller it was issued to.
+- Keeping secrets and handles that grant access out of tool results. An output
+  schema with `additionalProperties: false` turns a handler that returns more
+  than intended into an error instead of a disclosure, but only for the
+  fields the schema describes.
+- An audit record of who called what. Otto logs refusals and failures, not
+  successful calls.
+
 ## Ask the person for input through a page
 
 A tool that needs something sensitive from the person at the MCP client, such
@@ -743,10 +793,10 @@ aliases. `Otto.new` accepts both for the options down to
 `allow_unauthenticated`, and only the `mcp_` spelling for the options from
 `protocol_versions` down: the hash given to `Otto.new` also configures the
 rest of Otto and may contain an application's own options, so a bare
-`instructions:` there is not read as MCP's. When `Otto.new` enables MCP,
-such a bare name raises `ArgumentError` rather than being dropped, since a
-dropped `authenticator:` would leave the endpoint without the authentication
-it asked for. Keys may be Symbols or
+`hosted:` or `instructions:` there is not read as MCP's. When `Otto.new`
+enables MCP, such a bare name raises `ArgumentError` rather than being
+dropped, since a dropped `authenticator:` or `hosted:` would leave the
+endpoint without the authentication it asked for. Keys may be Symbols or
 Strings. Providing two spellings of one option with different values raises
 `ArgumentError`, and the message shows `[REDACTED]` in place of tokens,
 `request_state_secret` and an authenticator.
@@ -760,8 +810,9 @@ Strings. Providing two spellings of one option with different values raises
 | `requests_per_minute` | `mcp_requests_per_minute` | `60` | Per-client-IP limit for all MCP endpoint requests. |
 | `tools_per_minute` | `tool_calls_per_minute`, `mcp_tool_calls_per_minute` | `20` | Additional per-client-IP limit for `tools/call`. |
 | `allow_unauthenticated` | `mcp_allow_unauthenticated` | `false` | Acknowledges an intentionally open endpoint. |
-| `protocol_versions` | `mcp_protocol_versions` | `'2024-11-05'` | String or array of the revisions to serve. |
+| `protocol_versions` | `mcp_protocol_versions` | `'2024-11-05'`; `'2026-07-28'` when hosted | String or array of the revisions to serve. |
 | `authenticator` | `mcp_authenticator` | none | Object that responds to `call(token, env)`. |
+| `hosted` | `mcp_hosted` | `false` | Requires the settings in [Hosted endpoints](#hosted-endpoints). |
 | `resource_uri` | `mcp_resource_uri` | none | Canonical URI of the endpoint. Needs `authenticator` and `authorization_servers`. |
 | `authorization_servers` | `mcp_authorization_servers` | none | Array of authorization server URLs. Needs `resource_uri`. |
 | `scopes_supported` | `mcp_scopes_supported` | none | Scopes named in the `401` challenge and the metadata document. Needs `authenticator`. |

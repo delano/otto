@@ -10,8 +10,9 @@ require_relative 'tool'
 
 class Otto
   module MCP
-    # Validation for the options that select protocol revisions and the
-    # authenticator (see {Otto::MCP::Options::EXTENDED_ALIASES}).
+    # Validation for the options that select protocol revisions, the
+    # authenticator and the hosted profile (see
+    # {Otto::MCP::Options::EXTENDED_ALIASES}).
     #
     # A supplied +nil+ is always refused. +authenticator: lookup(...)+ that
     # found nothing would otherwise enable an endpoint with no authentication.
@@ -29,6 +30,7 @@ class Otto
 
         case key
         when :protocol_versions then protocol_versions(value)
+        when :hosted then boolean(key, value)
         when :authenticator then callable(key, value)
         when :resource_uri then http_uri(key, value, fragment: false)
         when :authorization_servers then list(key, value).map { |url| http_uri(key, url, fragment: false) }.freeze
@@ -43,13 +45,15 @@ class Otto
       end
 
       # Refuse combinations that would leave an endpoint less protected than
-      # its options say.
+      # its options say, and fill in what the hosted profile implies.
       #
-      # @param canonical [Hash] canonical options
+      # @param canonical [Hash] canonical options; +:protocol_versions+ is
+      #   added when +:hosted+ is true and none was supplied
       # @raise [ArgumentError]
       def self.check!(canonical)
         check_authenticator!(canonical)
         check_resource!(canonical)
+        check_hosted!(canonical) if canonical[:hosted]
       end
 
       def self.check_authenticator!(canonical)
@@ -76,6 +80,19 @@ class Otto
       end
       private_class_method :check_resource!
 
+      def self.check_hosted!(canonical)
+        missing = %i[authenticator resource_uri authorization_servers].reject { |key| canonical.key?(key) }
+        raise ArgumentError, "MCP hosted: true requires #{missing.join(', ')}" unless missing.empty?
+
+        canonical[:protocol_versions] ||= MODERN_PROTOCOL_VERSIONS
+        legacy = canonical[:protocol_versions] & LEGACY_PROTOCOL_VERSIONS
+        return if legacy.empty?
+
+        raise ArgumentError,
+              "MCP hosted: true serves #{MODERN_PROTOCOL_VERSIONS.join(', ')} only, got protocol_versions #{legacy.join(', ')}"
+      end
+      private_class_method :check_hosted!
+
       def self.protocol_versions(value)
         versions = list(:protocol_versions, value)
         unknown  = versions - SUPPORTED_PROTOCOL_VERSIONS
@@ -97,6 +114,13 @@ class Otto
         raise ArgumentError, "MCP #{key} must be a String or a non-empty Array of Strings, got #{value.inspect}"
       end
       private_class_method :list
+
+      def self.boolean(key, value)
+        return value if [true, false].include?(value)
+
+        raise ArgumentError, "MCP #{key} must be true or false, got #{value.inspect}"
+      end
+      private_class_method :boolean
 
       def self.callable(key, value)
         return value if value.respond_to?(:call)

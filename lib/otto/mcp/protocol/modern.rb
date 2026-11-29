@@ -76,6 +76,8 @@ class Otto
           halt!(-32_602, 'Invalid params', 'params must be an object') unless params.is_a?(Hash)
 
           meta = check_metadata!(data['method'], params, env)
+          return unauthorized(env) if @settings.hosted && @protocol.caller_in(env).nil?
+
           dispatch(data['method'], params, meta, env)
         rescue Halt => e
           e.response
@@ -291,6 +293,11 @@ class Otto
         def internal_error(event, env, exception, details)
           error_id = @protocol.log_failure(event, env, exception, details)
           error(-32_603, 'Internal error', { error_id: error_id })
+        end
+
+        def unauthorized(env)
+          headers = { 'www-authenticate' => @settings.auth.challenge(env) }
+          respond(401, headers, error: { code: UNAUTHORIZED, message: 'Unauthorized', data: 'Valid token required' })
         end
 
         def supported

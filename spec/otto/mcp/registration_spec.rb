@@ -29,7 +29,7 @@ RSpec.describe Otto::MCP::Registration do
       expect(registry.call_tool('from_string', { 'message' => 'b' }, {})[:content].first[:text]).to eq('echo:b')
     end
 
-    it 'does not require an output schema or scopes' do
+    it 'does not require an output schema or scopes on an endpoint that is not hosted' do
       expect { otto.register_mcp_tool('echo', ->(_a, _e) {}, **definition) }.not_to raise_error
     end
 
@@ -98,7 +98,7 @@ RSpec.describe Otto::MCP::Registration do
   end
 
   describe 'route lines beside declared tools' do
-    it 'still load' do
+    it 'still load on an endpoint that is not hosted' do
       routes = create_test_routes_file('mixed_mcp_routes.txt', ['POST /mcp/echo TOOL echo TestMCPTool.echo'])
       otto.register_mcp_tool('declared', ->(_a, _e) { 'd' }, **definition)
 

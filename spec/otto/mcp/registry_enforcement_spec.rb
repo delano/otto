@@ -237,6 +237,36 @@ RSpec.describe Otto::MCP::Registry do
     end
   end
 
+  describe '#require_declarations!' do
+    it 'refuses to take effect when something is already registered' do
+      registry.register_tool('legacy', 'Legacy', {}, 'TestMCPTool.echo')
+      registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { 'a' })
+
+      expect { registry.require_declarations! }
+        .to raise_error(ArgumentError, %r{must be enabled before any tool or resource is registered\. Already registered: legacy, docs/a})
+    end
+
+    context 'when in effect' do
+      before { registry.require_declarations! }
+
+      it 'refuses an undeclared tool' do
+        expect { registry.register_tool('legacy', 'Legacy', {}, 'TestMCPTool.echo') }
+          .to raise_error(ArgumentError, /must be declared with register_mcp_tool/)
+      end
+
+      it 'refuses a declared tool with no output schema' do
+        expect { declare('status') }.to raise_error(ArgumentError, /must state output_schema:/)
+        expect { declare('status', output_schema: { type: 'object' }) }.not_to raise_error
+      end
+
+      it 'refuses a resource with no scopes stated' do
+        expect { registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { 'a' }) }
+          .to raise_error(ArgumentError, /must state scopes:/)
+        expect { registry.register_resource('docs/a', 'a', 'A', 'text/plain', -> { 'a' }, scopes: []) }.not_to raise_error
+      end
+    end
+  end
+
   describe 'a resource handler that returns an input request' do
     it 'fails the read without printing the state it was given' do
       request = Otto::MCP::InputRequired.url('k', url: 'https://example.com/h', message: 'Enter it.', state: { 'internal' => 'value' })

@@ -6,7 +6,7 @@ class Otto
   module MCP
     # What the protocol handler needs to know about how its endpoint was
     # enabled. Built once by {Otto::MCP::Server#enable!} and never changed.
-    Settings = Data.define(:protocol_versions, :auth, :server_info, :instructions, :cache_ttl_ms,
+    Settings = Data.define(:protocol_versions, :hosted, :auth, :server_info, :instructions, :cache_ttl_ms,
       :request_state, :http_endpoint) do
       # @return [Otto::MCP::Settings] an endpoint that speaks 2024-11-05 only
       #   and has no authenticator: what Otto served before these settings
@@ -14,6 +14,7 @@ class Otto
       def self.legacy
         new(
           protocol_versions: Otto::MCP::LEGACY_PROTOCOL_VERSIONS,
+          hosted: false,
           auth: nil,
           server_info: { 'name' => 'Otto MCP Server', 'version' => Otto::VERSION }.freeze,
           instructions: nil,

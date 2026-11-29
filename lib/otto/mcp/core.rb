@@ -32,9 +32,11 @@ class Otto
       # @option options [Integer] :requests_per_minute MCP endpoint limit (default: 60)
       # @option options [Integer] :tools_per_minute tools/call limit (default: 20)
       # @option options [Array<String>, String] :protocol_versions MCP
-      #   revisions to serve (default: '2024-11-05')
+      #   revisions to serve (default: '2024-11-05'; '2026-07-28' when hosted)
       # @option options [#call] :authenticator takes (token, env) and returns
       #   an Otto::MCP::Auth::Context for a token it accepts, nil otherwise
+      # @option options [Boolean] :hosted Require the authenticator, resource
+      #   URI and declared tools a public endpoint needs (default: false)
       # @option options [String] :resource_uri Canonical URI of this endpoint;
       #   a token must have been issued for it
       # @option options [Array<String>] :authorization_servers Issuers of the

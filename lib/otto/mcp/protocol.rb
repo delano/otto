@@ -107,9 +107,10 @@ class Otto
           return error_response(nil, -32_700, 'Parse error', 'Invalid JSON')
         end
 
-        # Once the body names the method, under either revision, a verified
-        # caller is counted against its rate limits.
-        limited = @settings.caller_limiter&.refusal(env, caller_in(env), data, omit_null_id: !@settings.legacy?)
+        # The request limits were charged before the body was read. Once the
+        # body names tools/call, under either revision, so are the tool call
+        # limits.
+        limited = @settings.caller_limiter&.charge_tool_call(env, caller_in(env), data)
         return limited if limited
 
         return Modern.new(self).call(data, env) if modern_request?(data, env)
@@ -208,11 +209,11 @@ class Otto
         when 'resources/list'
           handle_resources_list(data, env)
         when 'resources/read'
-          audited(env, resource: data.dig('params', 'uri')) { handle_resources_read(data, env) }
+          audited(env, Audit.target(@registry, :resource, data.dig('params', 'uri'))) { handle_resources_read(data, env) }
         when 'tools/list'
           handle_tools_list(data, env)
         when 'tools/call'
-          audited(env, tool: data.dig('params', 'name')) { handle_tools_call(data, env) }
+          audited(env, Audit.target(@registry, :tool, data.dig('params', 'name'))) { handle_tools_call(data, env) }
         else
           error_response(data['id'], -32_601, 'Method not found', "Unknown method: #{data['method']}")
         end

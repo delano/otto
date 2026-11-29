@@ -9,8 +9,11 @@ class Otto
     #
     # The entry names the request (method, path, masked IP, user agent), the
     # tool or resource, the outcome, the duration in microseconds and the
-    # verified caller. It never contains arguments, results, request state,
-    # input request URLs or messages, or anything from the token.
+    # verified caller: its subject, client ID, tenant and issuer. It never
+    # contains arguments, results, request state, input request URLs or
+    # messages, or the token itself. A tool name or resource URI is written
+    # only when it names one the endpoint registered: anything else is what
+    # the client sent, and can be a secret link.
     module Audit
       MESSAGE = 'MCP call'
 
@@ -28,15 +31,25 @@ class Otto
       #   or its input request could not be sent
       OUTCOMES = %w[ok tool_error invalid_arguments input_required refused_scope invalid_request failed].freeze
 
-      # Longest tool name or resource URI written. A name the client sent for
-      # a tool that does not exist can be anything.
-      MAX_TARGET_CHARS = 128
+      # Written in place of a tool name or resource URI that is not registered.
+      UNREGISTERED = '[unregistered]'
+
+      # The +tool:+ or +resource:+ member of an entry.
+      #
+      # @param registry [Otto::MCP::Registry]
+      # @param kind [Symbol] +:tool+ or +:resource+
+      # @param name [Object] what the request named
+      # @return [Hash]
+      def self.target(registry, kind, name)
+        registered = name.is_a?(String) && (kind == :tool ? registry.tool?(name) : registry.resource?(name))
+        { kind => registered ? name : UNREGISTERED }
+      end
 
       # Time one call and write its entry.
       #
       # @param env [Hash] Rack env
       # @param auth [Otto::MCP::Auth::Context, nil] the verified caller
-      # @param target [Hash] +tool:+ or +resource:+ and its name
+      # @param target [Hash] from {.target}
       # @param callable [#call, nil] the endpoint's +audit:+ option
       # @yieldreturn [Array(Array, String)] the Rack response and one of
       #   {OUTCOMES}
@@ -44,6 +57,7 @@ class Otto
       def self.around(env, auth, target, callable)
         started           = Otto::Utils.now_in_μs
         response, outcome = yield
+        outcome           = 'invalid_request' if target.value?(UNREGISTERED)
         record(env, auth, target, outcome, Otto::Utils.now_in_μs - started, callable)
         response
       end
@@ -64,8 +78,6 @@ class Otto
 
       # @api private
       def self.entry(env, auth, target, outcome, duration)
-        target = target.transform_values { |name| name.is_a?(String) ? name[0, MAX_TARGET_CHARS] : nil }
-
         Otto::LoggingHelpers.request_context(env).merge(target).merge(
           outcome: outcome,
           duration: duration,

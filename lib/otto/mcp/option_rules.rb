@@ -2,6 +2,7 @@
 #
 # frozen_string_literal: true
 
+require 'ipaddr'
 require 'uri'
 
 require_relative 'call'
@@ -34,8 +35,8 @@ class Otto
         when :protocol_versions then protocol_versions(value)
         when :hosted then boolean(key, value)
         when :authenticator then callable(key, value)
-        when :resource_uri then http_uri(key, value, fragment: false)
-        when :authorization_servers then list(key, value).map { |url| http_uri(key, url, fragment: false) }.freeze
+        when :resource_uri then http_uri(key.to_s, value)
+        when :authorization_servers then authorization_servers(value)
         when :scopes_supported then Tool.normalize_scopes(list(key, value), 'MCP scopes_supported')
         when :allowed_origins then origins(value)
         when :request_state_secret then secret(key, value)
@@ -189,15 +190,34 @@ class Otto
       end
       private_class_method :callable
 
-      def self.http_uri(key, value, fragment:)
-        uri = value.is_a?(String) ? URI.parse(value) : nil
-        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && (fragment || uri.fragment.nil?)
+      # A URL could contain a password, so the message names the option, or
+      # the entry by its index, and prints no URL.
+      def self.authorization_servers(value)
+        entries = value.is_a?(String) ? [value] : value
+        listed  = entries.is_a?(Array) && !entries.empty?
+        raise ArgumentError, "MCP authorization_servers must be a String or a non-empty Array of Strings, got #{value.class}" unless listed
 
-        raise ArgumentError, "MCP #{key} must be an absolute http or https URI without a fragment, got #{value.inspect}"
+        entries.each_with_index.map { |url, index| http_uri("authorization_servers[#{index}]", url) }.freeze
+      end
+      private_class_method :authorization_servers
+
+      # @param label [String] the option, or the entry and its index
+      def self.http_uri(label, value)
+        uri = value.is_a?(String) ? URI.parse(value) : nil
+        return value.dup.freeze if uri.is_a?(URI::HTTP) && !uri.host.to_s.empty? && uri.fragment.nil?
+
+        raise_not_http_uri!(label, value)
       rescue URI::InvalidURIError
-        raise ArgumentError, "MCP #{key} must be an absolute http or https URI without a fragment, got #{value.inspect}"
+        raise_not_http_uri!(label, value)
       end
       private_class_method :http_uri
+
+      # Raised with no cause: a URI::InvalidURIError quotes the URL.
+      def self.raise_not_http_uri!(label, value)
+        given = value.is_a?(String) ? '' : ", got #{value.class}"
+        raise ArgumentError, "MCP #{label} must be an absolute http or https URI without a fragment#{given}", cause: nil
+      end
+      private_class_method :raise_not_http_uri!
 
       # An empty Array is meaningful here: it refuses every request that has
       # an Origin header.
@@ -214,14 +234,49 @@ class Otto
       end
       private_class_method :origins
 
-      # The same format as allowed_origins, compared as the origin of a URL:
-      # a default port is left out. An empty Array refuses every input request.
+      # An input request origin: http or https, a host, an optional port,
+      # and nothing else. No user name or password, path, query, fragment or
+      # wildcard.
+      INPUT_REQUEST_ORIGIN = %r{\Ahttps?://(?<host>\[[0-9A-Fa-f:.]+\]|[^/?#@:\[\]\s]+)(?::(?<port>\d{1,5}))?\z}i
+
+      # A DNS name of letters, digits and hyphens, with no trailing dot. An
+      # internationalized name is written in its xn-- form.
+      DNS_NAME = /\A(?=.{1,253}\z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\z/i
+
+      # Compared as the origin of a URL: in lower case, with a default port
+      # left out. An empty Array refuses every input request. The message
+      # names a refused entry by its index, since it could contain a password.
       def self.input_request_origins(value)
-        origins(value, :input_request_origins).map { |entry| InputRequired.origin(entry).freeze }.uniq.freeze
-      rescue URI::InvalidURIError
-        raise ArgumentError, "MCP input_request_origins entries are scheme://host[:port] with nothing after, got #{value.inspect}"
+        entries = value.is_a?(String) ? [value] : value
+        raise ArgumentError, "MCP input_request_origins must be a String or an Array of Strings, got #{value.class}" unless entries.is_a?(Array)
+
+        entries.each_with_index.map do |entry, index|
+          unless input_request_origin?(entry)
+            raise ArgumentError,
+                  "MCP input_request_origins[#{index}] must be http:// or https:// with a DNS name or an IP address, " \
+                  'an optional port, and nothing after'
+          end
+
+          InputRequired.origin(entry).freeze
+        end.uniq.freeze
       end
       private_class_method :input_request_origins
+
+      def self.input_request_origin?(entry)
+        parts = entry.is_a?(String) ? entry.match(INPUT_REQUEST_ORIGIN) : nil
+        return false if parts.nil? || (parts[:port] && !parts[:port].to_i.between?(1, 65_535))
+
+        host = parts[:host]
+        host.start_with?('[') ? ip_address?(host[1..-2], :ipv6?) : host.match?(DNS_NAME) || ip_address?(host, :ipv4?)
+      end
+      private_class_method :input_request_origin?
+
+      def self.ip_address?(text, family)
+        IPAddr.new(text).public_send(family)
+      rescue IPAddr::InvalidAddressError
+        false
+      end
+      private_class_method :ip_address?
 
       # A Hash of the limits in Otto::MCP::CallerLimiter::RULES, each a
       # positive Integer, merged over the defaults; or false.

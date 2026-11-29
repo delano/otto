@@ -257,8 +257,10 @@ RSpec.describe Otto::MCP::Protocol do
       { protocol_versions: '2026-07-28', allow_unauthenticated: false, auth_tokens: ['static-token'], enable_rate_limiting: true }
     end
 
-    it 'limits rate, then checks Origin, then authenticates, then validates' do
-      mcp = [Otto::MCP::RateLimitMiddleware, Otto::MCP::OriginGuard, Otto::MCP::Auth::TokenMiddleware,
+    # Rack::Attack limits the rate before Otto runs. RateLimitMiddleware
+    # configures it, and its place among these does not change that.
+    it 'checks Origin, then limits the body, then authenticates, then validates' do
+      mcp = [Otto::MCP::OriginGuard, Otto::MCP::BodyLimit, Otto::MCP::RateLimitMiddleware, Otto::MCP::Auth::TokenMiddleware,
              Otto::MCP::SchemaValidationMiddleware]
 
       expect(otto.middleware.execution_order.select { |middleware| mcp.include?(middleware) }).to eq(mcp)

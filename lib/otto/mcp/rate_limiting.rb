@@ -184,7 +184,10 @@ class Otto
 
       # Whether the body names tools/call. This runs before authentication,
       # so a body longer than the endpoint's max_body_bytes is not read past
-      # the limit or parsed: Otto::MCP::BodyLimit refuses it further in.
+      # the limit or parsed: Otto::MCP::BodyLimit refuses it further in. The
+      # body is read once and left in a rewindable buffer with what was
+      # found, so the middleware after this one neither needs the input to
+      # rewind nor reads it again.
       #
       # @param request [Rack::Attack::Request]
       # @param max_bytes [Integer, nil]
@@ -193,10 +196,7 @@ class Otto
       def self.tool_call?(request, max_bytes)
         return false if max_bytes && (JSONBody.declared_length(request.env) || 0) > max_bytes
 
-        input = request.body
-        return false if input.nil?
-
-        body = max_bytes ? JSONBody.read(input, max_bytes) : input.read
+        body = JSONBody.buffer!(request.env, max_bytes)
         return false if body.nil?
 
         # A batch or a bare value has no method. It is refused further in, so
@@ -205,8 +205,6 @@ class Otto
         data.is_a?(Hash) && data['method'] == 'tools/call'
       rescue JSON::ParserError
         false
-      ensure
-        input.rewind if input.respond_to?(:rewind)
       end
 
       # JSON-RPC formatted 429 for MCP requests, with the code

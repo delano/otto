@@ -91,7 +91,7 @@ RSpec.describe Otto::MCP::Audit do
         client_id: 'client_a', tenant: 'org_1', issuer: 'https://auth.example.com')
       expect(entries.first[:duration]).to be_a(Integer).and(be >= 0)
       expect(audit_lines.size).to eq(1)
-      expect(audit_lines.first).to include('INFO', 'tool=>"echo"', 'outcome=>"ok"')
+      expect(audit_lines.first).to include('INFO', entries.first.inspect)
     end
 
     it 'is frozen, and the same entry the log line has' do
@@ -116,10 +116,24 @@ RSpec.describe Otto::MCP::Audit do
       expect(audit_lines).to be_empty
     end
 
-    it 'cuts a tool name the client made up' do
-      call_tool(app, 'n' * 500)
+    # A resource URI or tool name that is not registered is whatever the
+    # client sent, such as a secret link the model was given.
+    it 'writes a placeholder for a tool or resource that is not registered' do
+      reveal  = 'https://secrets.example/secret/3x7k9q2m1v8b4n6c'
+      receipt = 'receipt-key-9f8e7d6c5b4a'
 
-      expect(entries.first[:tool].length).to eq(described_class::MAX_TARGET_CHARS)
+      modern_call(app, 'resources/read', { 'uri' => reveal }, token: token)
+      call_tool(app, receipt)
+      call_tool(app, 7)
+
+      expected = [
+        { resource: '[unregistered]', outcome: 'invalid_request' },
+        { tool: '[unregistered]', outcome: 'invalid_request' },
+        { tool: '[unregistered]', outcome: 'invalid_request' },
+      ]
+      expect(entries.map { |entry| entry.slice(:tool, :resource, :outcome) }).to eq(expected)
+      expect(log.string).not_to include(reveal, receipt)
+      expect(described_class::UNREGISTERED).to eq('[unregistered]')
     end
   end
 
@@ -171,13 +185,15 @@ RSpec.describe Otto::MCP::Audit do
     it 'is written the same way' do
       legacy('tools/call', { name: 'echo', arguments: { text: argument_value } })
       legacy('tools/call', { name: 'missing' })
+      legacy('resources/read', { uri: "secret://#{argument_value}" })
       legacy('tools/call', { name: 'admin' })
       legacy('resources/read', { uri: 'docs/a' })
       legacy('tools/call', { name: 'ask' })
 
       expected = [
         { tool: 'echo', outcome: 'ok' },
-        { tool: 'missing', outcome: 'invalid_request' },
+        { tool: '[unregistered]', outcome: 'invalid_request' },
+        { resource: '[unregistered]', outcome: 'invalid_request' },
         { tool: 'admin', outcome: 'refused_scope' },
         { resource: 'docs/a', outcome: 'ok' },
         { tool: 'ask', outcome: 'input_required' },
@@ -188,7 +204,7 @@ RSpec.describe Otto::MCP::Audit do
   end
 
   describe 'what an entry never contains' do
-    it 'leaves out arguments, results, request state, input request URLs and messages, and the token' do
+    it 'leaves out arguments, results, request state, input request URLs and messages, and the token itself' do
       app = build_endpoint
 
       call_tool(app, 'echo', { 'text' => argument_value }, headers: { 'HTTP_X_MCP_TOKEN' => token })
@@ -222,6 +238,15 @@ RSpec.describe Otto::MCP::Audit do
       expect(log.string).not_to include("callable-#{argument_value}")
     end
 
+    it 'is given the same entry as the line, with the placeholder for an unregistered name' do
+      app = build_endpoint
+      modern_call(app, 'resources/read', { 'uri' => "https://secrets.example/#{argument_value}" }, token: token)
+
+      expect(entries.first).to include(resource: '[unregistered]')
+      expect(audit_lines.first).to include(entries.first.inspect)
+      expect(entries.first.inspect).not_to include(argument_value)
+    end
+
     it 'is optional: the line is written without one' do
       app = create_minimal_otto
       app.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', authenticator: authenticator,
@@ -239,14 +264,16 @@ RSpec.describe Otto::MCP::Audit do
   end
 
   it 'is written on an endpoint with static tokens, with no caller' do
-    app = create_minimal_otto
-    app.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', auth_tokens: [token], enable_rate_limiting: false)
+    collected = entries
+    app       = create_minimal_otto
+    app.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', auth_tokens: [token], enable_rate_limiting: false,
+      audit: ->(entry) { collected << entry })
     app.register_mcp_tool('echo', description: 'Echo.', input_schema: { type: 'object' }) { 'x' }
 
     call_tool(app, 'echo')
 
     expect(audit_lines.size).to eq(1)
-    expect(audit_lines.first).to include('subject=>nil')
+    expect(entries.first).to include(tool: 'echo', outcome: 'ok', subject: nil, client_id: nil, tenant: nil, issuer: nil)
     expect(audit_lines.first).not_to include(token)
   end
 end

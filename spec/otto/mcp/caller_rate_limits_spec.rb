@@ -26,7 +26,9 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
   let(:authenticator) do
     known = tokens
     uri   = resource_uri
-    ->(token, _env) { (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, **attributes) }
+    lambda do |token, _env|
+      (attributes = known[token]) && Otto::MCP::Auth::Context.new(audience: uri, issuer: 'https://auth.example.com', **attributes)
+    end
   end
   let(:endpoint_options) do
     { protocol_versions: '2026-07-28', http_endpoint: '/mcp', authenticator: authenticator,
@@ -62,18 +64,27 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
   describe 'a caller over a limit' do
     let(:app) { build_endpoint(caller_rate_limits: { requests_per_minute: 2 }) }
 
-    it 'is answered 429 with Retry-After and the JSON-RPC code 429' do
+    # The request limits are charged before the body is read, so the id is
+    # not known yet.
+    it 'is answered 429 with Retry-After and the JSON-RPC code 429, with no id for a request limit' do
       2.times { expect(tools_list(app)[0]).to eq(200) }
 
       status, headers, body = tools_list(app, id: 7)
 
       expect(status).to eq(429)
       expect(headers['retry-after'].to_i).to be_between(1, 60)
-      expect(body).to eq('jsonrpc' => '2.0', 'id' => 7, 'error' => {
+      expect(body).to eq('jsonrpc' => '2.0', 'error' => {
                            'code' => 429, 'message' => 'Rate limit exceeded',
                            'data' => { 'retry_after' => headers['retry-after'].to_i, 'limit' => 2, 'period' => 60 }
                          })
       expect(Otto::MCP::TOO_MANY_REQUESTS).to eq(429)
+    end
+
+    it 'returns the id when a tool call limit refuses it, since the body has been read' do
+      limited = build_endpoint(caller_rate_limits: { tool_calls_per_minute: 1 })
+      tool_call(limited)
+
+      expect(tool_call(limited, id: 9)[2]).to include('id' => 9, 'error' => include('code' => 429))
     end
 
     it 'never uses a code from the range the specification reserves' do
@@ -133,6 +144,21 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
       expect(tool_call(app, token: 'token-alice', headers: ip)[0]).to eq(429)
     end
 
+    # A client can choose its own client ID, for example in a client ID
+    # metadata document, so one person with five client IDs is one caller.
+    it 'counts one subject once, whatever client ID its token names' do
+      clients = (1..5).to_h do |index|
+        ["token-client-#{index}", { subject: 'alice', client_id: "https://attacker.example/client-#{index}.json", tenant: 'org_1' }]
+      end
+      app = build_endpoint(authenticator: lambda { |token, _env|
+        (attributes = clients[token]) && Otto::MCP::Auth::Context.new(audience: resource_uri, **attributes)
+      }, caller_rate_limits: { tool_calls_per_minute: 3 })
+
+      statuses = clients.keys.flat_map { |token| Array.new(4) { tool_call(app, token: token)[0] } }
+
+      expect(statuses.tally).to eq(200 => 3, 429 => 17)
+    end
+
     it 'counts a caller once, whatever address or headers it sends' do
       app = build_endpoint(caller_rate_limits: { tool_calls_per_minute: 2 })
 
@@ -162,13 +188,37 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
       expect(tools_list(app)[0]).to eq(200)
     end
 
-    it 'counts a request whose body names no method under the request limit' do
-      app = build_endpoint(caller_rate_limits: { requests_per_minute: 1 }, enable_validation: false)
-      env = modern_env('tools/list', {}, token: 'token-alice')
-      env['rack.input'] = StringIO.new('[1, 2]')
+    # With the default middleware, JSON-schema validation included. Each of
+    # these is refused after the request limits are charged.
+    {
+      'a content type that is not JSON' => ->(env) { env['CONTENT_TYPE'] = 'text/plain' },
+      'a body that is not JSON' => ->(env) { env['rack.input'] = StringIO.new('{"jsonrpc":') },
+      'a body that is not UTF-8' => ->(env) { env['rack.input'] = StringIO.new(%({"jsonrpc":"2.0","id":"\xFF","method":"x"})) },
+      'a number that is not finite' => ->(env) { env['rack.input'] = StringIO.new('{"jsonrpc":"2.0","id":1e400,"method":"x"}') },
+      'a body that fails the envelope schema' => ->(env) { env['rack.input'] = StringIO.new('[1, 2]') },
+    }.each do |label, spoil|
+      it "counts a request with #{label} under the request limit" do
+        app = build_endpoint(caller_rate_limits: { requests_per_minute: 2 })
 
-      expect(app.call(env).first).to eq(400)
-      expect(tools_list(app)[0]).to eq(429)
+        2.times do
+          env = modern_env('tools/list', {}, token: 'token-alice')
+          env.delete('CONTENT_LENGTH')
+          spoil.call(env)
+          expect(app.call(env).first).to eq(400)
+        end
+
+        expect(app.middleware.middleware_list).to include(Otto::MCP::SchemaValidationMiddleware)
+        expect(tools_list(app)[0]).to eq(429)
+      end
+    end
+
+    it 'does not charge the tool call limits for a request whose body names another method' do
+      app = build_endpoint(caller_rate_limits: { tool_calls_per_minute: 1 })
+
+      3.times { tools_list(app) }
+
+      expect(counter.calls.map(&:first)).to all(include(':requests_per_minute:'))
+      expect(tool_call(app)[0]).to eq(200)
     end
   end
 
@@ -221,11 +271,48 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
       expect(threads.map(&:value).tally).to eq(200 => 5, 429 => 15)
     end
 
-    it 'must return an Integer, or the request fails as a server error' do
-      app = build_endpoint(rate_limit_counter: ->(_key, _period) { '1' })
+    # The limits are never skipped because the store cannot be reached.
+    describe 'when it fails' do
+      let(:refusal) do
+        { 'jsonrpc' => '2.0', 'id' => 5, 'error' => { 'code' => 503, 'message' => 'Service Unavailable' } }
+      end
 
-      expect(app.call(modern_env('tools/list', {}, token: 'token-alice')).first).to eq(500)
-      expect(log.string).to include('TypeError')
+      def refused_with_503?(app, method_name = 'tools/list', params = {})
+        status, headers, body = modern_call(app, method_name, params, token: 'token-alice', id: 5)
+        status == 503 && headers['retry-after'] == '10' && body == refusal
+      end
+
+      it 'refuses the request with 503 when the counter raises, logging only the class' do
+        app = build_endpoint(rate_limit_counter: ->(_key, _period) { raise IOError, 'Error connecting to 10.0.0.5:6379 as admin:pw' })
+
+        expect(refused_with_503?(app)).to be(true)
+        expect(log.string).to include('MCP rate limit counter failed', 'IOError')
+        expect(log.string).not_to include('10.0.0.5', 'admin:pw')
+      end
+
+      it 'refuses the request with 503 when the counter returns anything but an Integer' do
+        [nil, '1', 1.0].each do |answer|
+          app = build_endpoint(rate_limit_counter: ->(_key, _period) { answer })
+
+          expect(refused_with_503?(app)).to be(true), answer.inspect
+        end
+        expect(log.string).to include('Otto::MCP::CallerLimiter::CounterError')
+      end
+
+      it 'refuses a tool call the same way when only the tool call count fails' do
+        calls = 0
+        app   = build_endpoint(rate_limit_counter: ->(_key, _period) { (calls += 1).odd? ? 1 : nil })
+
+        expect(refused_with_503?(app, 'tools/call', { 'name' => 'ping', 'arguments' => {} })).to be(true)
+      end
+
+      it 'answers in JSON-RPC, never with Otto\'s generic server error' do
+        app = build_endpoint(rate_limit_counter: ->(_key, _period) { raise IOError })
+
+        _status, headers, = modern_call(app, 'tools/list', {}, token: 'token-alice')
+        expect(headers['content-type']).to eq('application/json')
+        expect(Otto::MCP::SERVICE_UNAVAILABLE).to eq(503)
+      end
     end
 
     context 'when none is given' do
@@ -241,6 +328,28 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
         expect(tools_list(app)[0]).to eq(429)
         expect(Rack::Attack.cache.store.instance_variable_get(:@data).keys)
           .to include(%r{\Arack::attack:\d+:otto\.mcp:/mcp:requests_per_minute:[0-9a-f]{64}\z})
+      end
+
+      # rack-attack 6.8.0's Redis and Dalli proxies answer nil when the
+      # store cannot be reached, and Rack::Attack::Cache#count then counts
+      # 1. This store answers nil the same way.
+      it 'refuses requests with 503 while the store answers nil, on a hosted endpoint too' do
+        unreachable = Class.new(RackAttackTestStore) { def increment(*, **) = nil }
+        Rack::Attack.cache.store = unreachable.new
+        hosted = endpoint_options.except(:protocol_versions).merge(hosted: true, resource_uri: resource_uri,
+          authorization_servers: ['https://auth.example.com'], request_state_secret: 'request-state-secret-0123456789abcdef')
+
+        hosted_app = create_minimal_otto
+        hosted_app.enable_mcp!(**hosted)
+        hosted_app.register_mcp_tool('ping', description: 'Answer pong.', input_schema: { type: 'object' },
+          output_schema: { type: 'object', additionalProperties: false }, scopes: []) { {} }
+
+        [build_endpoint, hosted_app].each do |app|
+          statuses = Array.new(30) { tool_call(app)[0] }
+
+          expect(statuses.uniq).to eq([503])
+        end
+        expect(log.string.scan('MCP rate limit counter failed').size).to eq(60)
       end
 
       it 'is the Rack::Attack cache when Otto rate limiting will give it a store' do
@@ -311,19 +420,62 @@ RSpec.describe 'MCP caller rate limits' do # rubocop:disable RSpec/DescribeClass
   end
 
   describe 'under 2024-11-05' do
-    it 'refuses a caller over a limit with the same code, and the id' do
-      app = build_endpoint(protocol_versions: '2024-11-05', caller_rate_limits: { requests_per_minute: 1 })
-      env = lambda do
-        Rack::MockRequest.env_for('/mcp', method: 'POST', 'CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer token-alice',
-                                          input: JSON.generate({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }))
-      end
+    def legacy_env(method_name, params = {})
+      Rack::MockRequest.env_for('/mcp', method: 'POST', 'CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer token-alice',
+                                        input: JSON.generate({ jsonrpc: '2.0', id: 3, method: method_name, params: params }))
+    end
 
-      expect(app.call(env.call).first).to eq(200)
-      status, headers, body = app.call(env.call)
+    it 'refuses a caller over a request limit with the same code and a null id' do
+      app = build_endpoint(protocol_versions: '2024-11-05', caller_rate_limits: { requests_per_minute: 1 })
+
+      expect(app.call(legacy_env('tools/list')).first).to eq(200)
+      status, headers, body = app.call(legacy_env('tools/list'))
 
       expect(status).to eq(429)
       expect(headers['retry-after']).to match(/\A\d+\z/)
+      expect(JSON.parse(body.to_a.join)).to include('id' => nil, 'error' => include('code' => 429))
+    end
+
+    it 'returns the id when a tool call limit refuses the call' do
+      app = build_endpoint(protocol_versions: '2024-11-05', caller_rate_limits: { tool_calls_per_minute: 1 })
+      app.call(legacy_env('tools/call', { name: 'ping', arguments: {} }))
+
+      status, _headers, body = app.call(legacy_env('tools/call', { name: 'ping', arguments: {} }))
+
+      expect(status).to eq(429)
       expect(JSON.parse(body.to_a.join)).to include('id' => 3, 'error' => include('code' => 429))
+    end
+  end
+
+  # The digest in a key could be reversed by anyone who can read the store
+  # and guess identifiers, unless it is keyed with a secret.
+  describe 'the digest in each key' do
+    let(:tokens) { { 'token-alice' => { subject: 'cust_48213', client_id: 'client_a', tenant: 'org_731' } } }
+
+    def tenant_digest(app)
+      tools_list(app)
+      counter.calls.map(&:first).grep(/tenant_requests_per_minute/).last.split(':').last
+    end
+
+    def guessed(digest)
+      (0..999).map { |n| "org_#{n}" }.find { |guess| Digest::SHA256.hexdigest(JSON.generate(['https://auth.example.com', guess])) == digest }
+    end
+
+    it 'is an HMAC under a key derived from request_state_secret, the same on every process' do
+      secret = 'request-state-secret-0123456789abcdef'
+      first  = tenant_digest(build_endpoint(request_state_secret: secret, caller_rate_limits: { tenant_requests_per_minute: 10 }))
+      second = tenant_digest(build_endpoint(request_state_secret: secret, caller_rate_limits: { tenant_requests_per_minute: 10 }))
+
+      expect(guessed(first)).to be_nil
+      expect(second).to eq(first)
+      expect(first).not_to eq(tenant_digest(build_endpoint(request_state_secret: secret.reverse,
+        caller_rate_limits: { tenant_requests_per_minute: 10 })))
+    end
+
+    it 'is a plain SHA-256 pseudonym without request_state_secret' do
+      digest = tenant_digest(build_endpoint(caller_rate_limits: { tenant_requests_per_minute: 10 }))
+
+      expect(guessed(digest)).to eq('org_731')
     end
   end
 

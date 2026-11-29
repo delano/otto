@@ -11,11 +11,13 @@ class Otto
     # is where MCP 2026-07-28 asks for new codes to be allocated, and mirror
     # the HTTP status of the response they travel in. Clients act on the HTTP
     # status and the WWW-Authenticate header; the code is for diagnostics.
-    # Every 401 and 429 that Otto::MCP builds uses them, under both revisions.
-    UNAUTHORIZED      = 401
-    FORBIDDEN         = 403
-    CONTENT_TOO_LARGE = 413
-    TOO_MANY_REQUESTS = 429
+    # Every 401, 413, 429 and 503 that Otto::MCP builds uses them, under both
+    # revisions.
+    UNAUTHORIZED        = 401
+    FORBIDDEN           = 403
+    CONTENT_TOO_LARGE   = 413
+    TOO_MANY_REQUESTS   = 429
+    SERVICE_UNAVAILABLE = 503
 
     # Raised by {Otto::MCP::Registry#call_tool} when the requested tool name is
     # not registered. Distinct from a tool that exists but fails during

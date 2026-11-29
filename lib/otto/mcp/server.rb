@@ -196,23 +196,29 @@ class Otto
       def configure_middleware(_options)
         # Target EXECUTION order (outermost first, i.e. what a request meets in
         # turn), security-optimal:
-        #   1. Rate limiting:  shed excessive load before spending any work
-        #   2. Origin check:   one header
-        #   3. Body limit:     read no more than max_body_bytes
+        #   1. Origin check:   one header
+        #   2. Body limit:     read no more than max_body_bytes
+        #   3. Rate limiting:  configures Rack::Attack, which runs before Otto
         #   4. Authentication: reject anonymous callers before parsing bodies
-        #   5. Validation:     expensive JSON schema check only on requests
+        #   5. Caller limits:  charge the verified caller's request limits
+        #   6. Validation:     expensive JSON schema check only on requests
         #                      that already proved themselves
-        # The caller rate limits run after these, in the protocol handler,
-        # once it has read the body.
+        # The tool call limits are charged in the protocol handler, once it
+        # has read the body.
         #
         # MiddlewareStack stores entries in the REVERSE of execution order
         # (#wrap folds with reduce, so a later array entry is a further-out
         # wrapper). Registration therefore runs innermost-first: validation is
-        # pinned :innermost, then auth is appended, then the body limit and
-        # the origin check, then rate limiting. The previous code read the
-        # positions as execution order and produced the exact inverse — validation ran
+        # pinned :innermost, then the caller limits and auth are appended,
+        # then rate limiting. The previous code read the positions as
+        # execution order and produced the exact inverse: validation ran
         # ahead of auth, so unauthenticated callers reached the schema
         # validator.
+        #
+        # The Origin check and the body limit are pinned :outermost, so they
+        # run before any middleware the application adds, whether it adds it
+        # before or after enabling MCP. Within that tier the later entry runs
+        # first.
 
         middleware = @otto_instance.instance_variable_get(:@middleware)
 
@@ -223,6 +229,13 @@ class Otto
             position: :innermost
           )
           Otto.logger.debug '[MCP] Schema validation enabled (executes last)' if Otto.debug
+        end
+
+        # Inside authentication: the caller's request limits, once the caller
+        # is verified and before the body is read.
+        if @protocol.settings.caller_limiter
+          @otto_instance.use Otto::MCP::CallerLimitMiddleware, @http_endpoint, @protocol
+          Otto.logger.debug '[MCP] Caller rate limits enabled (executes after authentication)' if Otto.debug
         end
 
         # Middle: authentication, outside validation and inside rate limiting.
@@ -237,18 +250,19 @@ class Otto
           Otto.logger.debug '[MCP] Token authentication enabled (executes after rate limiting)' if Otto.debug
         end
 
-        # Outside authentication: the body limit, so no caller makes the
-        # endpoint read more than max_body_bytes.
+        # Pinned outside everything but IP privacy: the body limit, so no
+        # caller makes the endpoint read more than max_body_bytes.
         if @max_body_bytes
-          @otto_instance.use Otto::MCP::BodyLimit, @http_endpoint, @max_body_bytes
+          middleware.add_with_position(Otto::MCP::BodyLimit, @http_endpoint, @max_body_bytes,
+            omit_null_id: !@protocol.settings.legacy?, position: :outermost)
           Otto.logger.debug '[MCP] Body limit enabled (executes before authentication)' if Otto.debug
         end
 
-        # Outside the body limit: the Origin check.
-        @otto_instance.use Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins
+        # Pinned outside the body limit: the Origin check.
+        middleware.add_with_position(Otto::MCP::OriginGuard, @http_endpoint, @allowed_origins, position: :outermost)
         Otto.logger.debug '[MCP] Origin validation enabled (executes before authentication)' if Otto.debug
 
-        # Outermost of the three (first to execute): rate limiting.
+        # Outside authentication: rate limiting.
         if @enable_rate_limiting
           middleware.add_with_position(
             Otto::MCP::RateLimitMiddleware,

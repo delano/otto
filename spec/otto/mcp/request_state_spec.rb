@@ -49,6 +49,12 @@ RSpec.describe Otto::MCP::RequestState do
     expect { codec.open(other, binding: binding, now: now) }.to raise_error(Otto::MCP::InvalidRequestStateError)
   end
 
+  # A JSON::ParserError would quote the decrypted state.
+  it 'refuses a state with no cause attached' do
+    expect { codec.open(sealed, binding: 'another call', now: now) }
+      .to raise_error(Otto::MCP::InvalidRequestStateError) { |error| expect(error.cause).to be_nil }
+  end
+
   # This includes the last character, whose spare bits decode to the same
   # bytes: one state has one spelling.
   it 'refuses a state with any character changed' do

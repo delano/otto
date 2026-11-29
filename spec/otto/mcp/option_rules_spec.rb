@@ -157,10 +157,30 @@ RSpec.describe Otto::MCP::OptionRules do
       end
     end
 
-    it 'refuses an empty or malformed list of authorization servers' do
+    it 'refuses an empty or malformed list of authorization servers, naming the entry' do
       expect { norm(protected_endpoint.merge(authorization_servers: [])) }.to raise_error(ArgumentError, /authorization_servers must be/)
-      expect { norm(protected_endpoint.merge(authorization_servers: ['auth.example.com'])) }
-        .to raise_error(ArgumentError, /authorization_servers must be an absolute/)
+      expect { norm(protected_endpoint.merge(authorization_servers: ['https://auth.example.com', 'auth.example.com'])) }
+        .to raise_error(ArgumentError, 'MCP authorization_servers[1] must be an absolute http or https URI without a fragment')
+      expect { norm(protected_endpoint.merge(authorization_servers: [nil])) }
+        .to raise_error(ArgumentError, /authorization_servers\[0\] must be an absolute .*, got NilClass\z/)
+    end
+
+    # A URL could contain a password. full_message includes the cause, and
+    # a URI::InvalidURIError quotes the URL.
+    [['a fragment', 'https://admin:pa55word@auth.example.com/#x'], ['a port that does not parse', 'https://admin:pa55word@auth.example.com:99999x/'],
+     ['no host', 'https://admin:pa55word@']].each do |label, url|
+      it "does not print a URL with #{label} that it refuses, in the message or a cause" do
+        expect { norm(protected_endpoint.merge(authorization_servers: [url])) }.to raise_error(ArgumentError) { |error|
+          expect(error.message).to eq('MCP authorization_servers[0] must be an absolute http or https URI without a fragment')
+          expect(error.cause).to be_nil
+          expect(error.full_message(highlight: false)).not_to include('pa55word')
+        }
+        expect { norm(protected_endpoint.merge(resource_uri: url)) }.to raise_error(ArgumentError) { |error|
+          expect(error.message).to eq('MCP resource_uri must be an absolute http or https URI without a fragment')
+          expect(error.cause).to be_nil
+          expect(error.full_message(highlight: false)).not_to include('pa55word')
+        }
+      end
     end
   end
 

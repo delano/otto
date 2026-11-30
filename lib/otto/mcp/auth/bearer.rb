@@ -128,6 +128,12 @@ class Otto
           with_implied_scopes(context) if audience_accepted?(context, env) && issuer_accepted?(context, env)
         end
 
+        # The credential that would reach the verifier, or nil.
+        # @api private
+        def credential_for_limit(env)
+          self.class.token(env)
+        end
+
         # @param env [Hash] Rack env
         # @param error [String, nil] RFC 6750 error code
         # @param scopes [Array<String>, nil] scopes to name; the configured

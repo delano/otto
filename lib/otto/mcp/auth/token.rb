@@ -39,6 +39,13 @@ class Otto
           refused(:warn, 'MCP Authorization header is not a usable token', env)
         end
 
+        # The nonempty credential selected by this authenticator, or nil.
+        # @api private
+        def credential_for_limit(env)
+          token = extract_token(env)
+          token unless token.to_s.empty?
+        end
+
         private
 
         # #inspect shows the tokens as [REDACTED] with their count.
@@ -122,20 +129,9 @@ class Otto
           # Fail closed: this middleware is only mounted when MCP auth was
           # requested, so a missing authenticator is a misconfiguration, not a
           # licence to serve the endpoint unauthenticated (issue #258).
-          auth       = @security_config&.mcp_auth
-          credential = CREDENTIAL_ENV_KEYS.map { |key| env[key].to_s }.reject(&:empty?).join(',')
-          client     = RefusalLimit.client_key(env) if @refusal_limit && !credential.empty?
-          if client && (limited = @refusal_limit.refusal(env, client, credential))
-            CREDENTIAL_ENV_KEYS.each { |key| env.delete(key) }
-            return limited
-          end
-
-          outcome, refusal = authenticate_counted(auth, env, client)
-          if refusal
-            @refusal_limit.record_refusal(env, client) if client
-            return refusal
-          end
-          @refusal_limit.record_verified(credential) if client
+          auth = @security_config&.mcp_auth
+          outcome, refusal = authenticate(auth, env)
+          return refusal if refusal
 
           if outcome.is_a?(Otto::MCP::Auth::Context)
             env[AUTH_ENV_KEY]    = outcome
@@ -147,25 +143,38 @@ class Otto
 
         private
 
-        # An authenticator that raises, as a JWT decoder can on a malformed
-        # token, is counted as a refusal before the error goes on.
-        def authenticate_counted(auth, env, client)
-          authenticate(auth, env)
-        rescue Otto::MCP::AuthenticatorError
-          @refusal_limit.record_refusal(env, client) if client
-          raise
-        end
-
         # The refusal is built before the credential headers are removed,
         # since its challenge says whether a token was presented.
         #
-        # @return [Array] the outcome, and the 401 response when it is a
-        #   refusal
+        # @return [Array] the outcome and any refusal response
         def authenticate(auth, env)
+          credential = credential_for_limit(auth, env) if @refusal_limit && auth
+          client     = RefusalLimit.client_key(env) if credential
+          if client && (limited = @refusal_limit.refusal(env, client, credential))
+            return [nil, limited]
+          end
+
           outcome = auth&.authenticate(env)
-          [outcome, (unauthorized_response(env, auth) unless outcome)]
+          if outcome
+            @refusal_limit.record_verified(credential) if client
+            return [outcome, nil]
+          end
+
+          @refusal_limit.record_refusal(env, client) if client
+          [outcome, unauthorized_response(env, auth)]
+        rescue Otto::MCP::AuthenticatorError
+          @refusal_limit.record_refusal(env, client) if client
+          raise
         ensure
           CREDENTIAL_ENV_KEYS.each { |key| env.delete(key) }
+        end
+
+        def credential_for_limit(auth, env)
+          return auth.credential_for_limit(env) if auth.respond_to?(:credential_for_limit)
+
+          # Custom authenticators may implement only #authenticate.
+          credential = CREDENTIAL_ENV_KEYS.map { |key| env[key].to_s }.reject(&:empty?).join(',')
+          credential unless credential.empty?
         end
 
         # Exact endpoint only, normalized as the router normalizes it. A prefix

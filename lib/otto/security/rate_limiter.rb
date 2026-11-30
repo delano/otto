@@ -13,30 +13,6 @@ class Otto
     class RateLimiting
       RACK_ATTACK_REQUIREMENT = '~> 6.7'
 
-      # Requests that a throttle of their own already counts per IP address,
-      # left out of the general +requests+ throttle so that the general limit
-      # does not apply whenever it is the lower one. Subclasses share it.
-      # @api private
-      module GeneralExemptions
-        @predicates = {}.freeze
-        @mutex      = Mutex.new
-
-        # Registering a name again replaces its predicate.
-        #
-        # @param name [Symbol] who registers the exemption, e.g. +:mcp+
-        # @yieldparam request [Rack::Attack::Request]
-        # @yieldreturn [Boolean]
-        def self.register(name, &predicate)
-          @mutex.synchronize { @predicates = @predicates.merge(name => predicate).freeze }
-        end
-
-        # @param request [Rack::Attack::Request]
-        # @return [Boolean] true when a registered predicate matches
-        def self.match?(request)
-          @predicates.each_value.any? { |predicate| predicate.call(request) }
-        end
-      end
-
       def self.ensure_available!
         Otto::OptionalDependency.require!(
           'rack-attack',
@@ -62,12 +38,14 @@ class Otto
         # was counted here while the MCP throttle never saw it at all. And the
         # routing path, not raw PATH_INFO, which counted /%5Fmcp while the
         # router dispatched it as /_mcp.
-        # A request another throttle counts per IP address, such as one to an
-        # MCP endpoint at any path, is left out too.
+        # An MCP message to an MCP endpoint configured in this process, at any
+        # path, is left out too: the MCP throttles count it per IP address
+        # (see Otto::MCP::RateLimiter.general_exempt?).
         Rack::Attack.throttle('requests', limit: default_requests_per_minute, period: 60) do |request|
           next if Otto::Utils.routing_path(request.env).start_with?('/_')
+          next if defined?(Otto::MCP::RateLimiter) && Otto::MCP::RateLimiter.general_exempt?(request)
 
-          request.ip unless GeneralExemptions.match?(request)
+          request.ip
         end
 
         # Apply custom rules if provided

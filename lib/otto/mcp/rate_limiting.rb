@@ -102,15 +102,28 @@ class Otto
         super
 
         register_endpoint(config[:mcp_http_endpoint], protocol_versions: config[:mcp_protocol_versions])
-        # The MCP throttles count these requests per IP address, at the
-        # endpoint's own limits. The general limit of 100 would otherwise
-        # apply to an endpoint whose path does not start with /_. Only a POST
-        # is left out: every MCP message is one, and another application in
-        # the process can serve the same path to other methods.
-        Otto::Security::RateLimiting::GeneralExemptions.register(:mcp) do |request|
-          request.post? && mcp_request?(request)
-        end
         configure_mcp_rules(config)
+      end
+
+      # Whether Otto's general +requests+ throttle leaves +request+ out: a
+      # JSON POST, which every MCP message is, to the exact path of an MCP
+      # endpoint configured in this process. The MCP throttles count it per
+      # IP address at the endpoint's own limits, and the general limit of
+      # 100 would otherwise apply whenever it is lower, to an endpoint whose
+      # path does not start with /_.
+      #
+      # It reads only {.registered_endpoints}, never the env or the default
+      # path, so nothing is left out before an endpoint is configured.
+      # Rack::Attack runs before any application and knows only the path, so
+      # another application in the process that serves a JSON POST at the
+      # same path is left out too.
+      #
+      # @param request [Rack::Attack::Request]
+      # @return [Boolean]
+      def self.general_exempt?(request)
+        return false unless request.post? && request.media_type == 'application/json'
+
+        registered_endpoints.any? { |endpoint| Otto::MCP.endpoint_path?(request.path_info, endpoint) }
       end
 
       # Resolve the MCP endpoint a Rack::Attack throttle should match against.

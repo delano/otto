@@ -113,8 +113,10 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
     end
 
     describe 'with implied_scopes' do
-      it 'raises a TypeError naming the class when a subclass of Context cannot be built from its members' do
+      it 'widens a subclass of Context that cannot be built from its members alone' do
         plan_context = Class.new(Otto::MCP::Auth::Context) do
+          attr_reader :plan
+
           def initialize(plan:, **members)
             @plan = plan
             super(**members)
@@ -124,8 +126,11 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
         auth   = described_class.new(->(_token, _env) { issued }, resource_uri: resource_uri,
           implied_scopes: { 'files' => ['files:read'] })
 
-        expect { auth.authenticate(env_with('Bearer good-token')) }
-          .to raise_error(TypeError, /implied_scopes builds .* again from the members of Otto::MCP::Auth::Context/)
+        widened = auth.authenticate(env_with('Bearer good-token'))
+
+        expect(widened).to be_a(plan_context).and be_frozen
+        expect([widened.plan, widened.scopes]).to eq(['pro', %w[files files:read]])
+        expect(issued.scopes).to eq(%w[files])
       end
     end
 

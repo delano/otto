@@ -97,6 +97,66 @@ RSpec.describe 'MCP implied_scopes' do # rubocop:disable RSpec/DescribeClass -- 
     expect(seen).to eq([[tenant_context, true, %w[files files:read]]])
   end
 
+  it 'derives a subclass\'s state from the widened scopes' do
+    write_context = Class.new(Otto::MCP::Auth::Context) do
+      attr_reader :can_write
+
+      # A Data instance is frozen once Context#initialize returns.
+      def initialize(**members)
+        granted    = members.fetch(:scopes, [])
+        @can_write = (granted.is_a?(String) ? granted.split : granted.to_a).include?('files:write')
+        super
+      end
+    end
+    uri  = resource_uri
+    seen = []
+    app = create_minimal_otto.tap do |built|
+      built.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', enable_rate_limiting: false, caller_rate_limits: false,
+        authenticator: lambda { |_token, _env|
+          write_context.new(subject: 'cust_1', scopes: 'files', audience: uri, issuer: 'https://auth.example.com')
+        },
+        resource_uri: uri, authorization_servers: ['https://auth.example.com'], implied_scopes: { 'files' => 'files:write' })
+      built.register_mcp_tool('write_file', description: 'Write a file.', input_schema: { type: 'object' }, scopes: ['files:write']) do |_a, env|
+        seen << env['otto.mcp.auth'].can_write
+        'written'
+      end
+    end
+
+    expect(call_tool(app, 'write_file', 'token-files')).to eq(200)
+    expect(seen).to eq([true])
+  end
+
+  # A subclass that takes keywords of its own cannot be built again from
+  # Context's members. It gets a copy with its state instead of a 500.
+  it 'widens a subclass whose #initialize takes keywords of its own' do
+    role_context = Class.new(Otto::MCP::Auth::Context) do
+      attr_reader :role, :built
+
+      def initialize(role:, **members)
+        @role  = role
+        @built = (@built || 0) + 1
+        super(**members)
+      end
+    end
+    uri  = resource_uri
+    seen = []
+    app = create_minimal_otto.tap do |built|
+      built.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', enable_rate_limiting: false, caller_rate_limits: false,
+        authenticator: lambda { |_token, _env|
+          role_context.new(role: 'admin', subject: 'cust_1', scopes: 'files', audience: uri, issuer: 'https://auth.example.com')
+        },
+        resource_uri: uri, authorization_servers: ['https://auth.example.com'], implied_scopes: { 'files' => 'files:read' })
+      built.register_mcp_tool('read_file', description: 'Read a file.', input_schema: { type: 'object' }, scopes: ['files:read']) do |_a, env|
+        context = env['otto.mcp.auth']
+        seen << [context.class, context.role, context.built, context.scopes, context.frozen?]
+        'contents'
+      end
+    end
+
+    expect(call_tool(app, 'read_file', 'token-files')).to eq(200)
+    expect(seen).to eq([[role_context, 'admin', 1, %w[files files:read], true]])
+  end
+
   it 'leaves exact matching alone without the option' do
     app = create_minimal_otto.tap do |plain|
       plain.enable_mcp!(protocol_versions: '2026-07-28', http_endpoint: '/mcp', authenticator: authenticator,

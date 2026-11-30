@@ -3,35 +3,60 @@
 # frozen_string_literal: true
 
 require 'json'
-require 'rack/utils'
 
 class Otto
   module MCP
-    # The answer to a tool or resource handler that raised
-    # Otto::ForbiddenError, such as Otto::Security::AuthorizationError: what
-    # Otto answers the same error raised in a route, by the application's
-    # register_error_handler or by Otto's own registration (403). The status
-    # is also the JSON-RPC code, and the body the route would have is the
-    # error's data. There is no challenge, since no scope would help.
+    # What a tool or resource handler that raised Otto::ForbiddenError, such
+    # as Otto::Security::AuthorizationError, is answered with. The refusal is
+    # logged at the level the application registered for the error, and its
+    # body is the one Otto's error handling gives the same error from a
+    # route: the registered block's Hash, or the error's class and message.
+    #
+    # The registered HTTP status is not copied to the MCP response. Under
+    # MCP the status and the JSON-RPC code have meanings of their own: the
+    # 2026-07-28 basic/transports/streamable-http.mdx line 272 pairs
+    # +404 Not Found+ with the code -32601 for an unknown method.
+    #
+    # - A tool's refusal is a tool result with +isError: true+ and the body
+    #   as JSON text, answered with 200. The 2026-07-28 server/tools.mdx
+    #   lists "Business logic errors" under "Tool Execution Errors" (lines
+    #   765 to 768), which "are reported in tool results with `isError:
+    #   true`" (line 770).
+    # - A resource's refusal is a JSON-RPC error, 403 with the code 403 and
+    #   the body in +data+. An application that registered the error as 404
+    #   hides the object, so the read is answered as a resource that is not
+    #   registered.
     # @api private
     module HandlerRefusal
+      # Log the refusal and build the body a route would have.
+      #
       # @param otto [Otto, nil] the instance whose error registrations apply
-      # @param id [String, Integer, nil] JSON-RPC id of the request
       # @param error [Otto::ForbiddenError]
       # @param env [Hash] Rack env
       # @param details [Hash] the tool or resource and the client ID, logged
-      # @return [Array] Rack response
-      def self.response(otto, id, error, env, details)
+      # @return [Array(Hash, Boolean)] the body with valid UTF-8 text, and
+      #   whether the application registered the error as 404
+      def self.resolve(otto, error, env, details)
         registration = otto&.error_handler_for(error) || {}
-        status       = registration[:status] || 403
         refusal      = error.respond_to?(:to_log_data) ? error.to_log_data : { error: error.message }
         Otto.structured_log(registration[:log_level] || :warn, 'MCP call refused by the handler',
           Otto::LoggingHelpers.request_context(env).merge(details).merge(refusal: refusal))
 
-        message = Rack::Utils::HTTP_STATUS_CODES.fetch(status, 'Forbidden')
-        data    = body(otto, registration, error, env)
-        payload = { jsonrpc: '2.0', id: id, error: { code: status, message: message, data: data } }.compact
-        [status, { 'content-type' => 'application/json' }, [JSON.generate(json_text(payload))]]
+        [json_text(body(otto, registration, error, env)), registration[:status] == 404]
+      end
+
+      # @param body [Hash] from {.resolve}
+      # @return [Hash] a tool result with +isError: true+
+      def self.tool_result(body)
+        { content: [{ type: 'text', text: JSON.generate(body) }], isError: true }
+      end
+
+      # @param id [String, Integer, nil] JSON-RPC id of the request
+      # @param body [Hash] from {.resolve}
+      # @return [Array] Rack response, 403
+      def self.resource_response(id, body)
+        payload = { jsonrpc: '2.0', id: id, error: { code: Otto::MCP::FORBIDDEN, message: 'Forbidden', data: body } }.compact
+        [403, { 'content-type' => 'application/json' }, [JSON.generate(payload)]]
       end
 
       # The body Otto's error handling gives the same error from a route: the

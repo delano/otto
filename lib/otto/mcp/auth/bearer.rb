@@ -177,19 +177,36 @@ class Otto
         end
 
         # The context's scopes, and every scope they imply. A handler reads
-        # the same scopes Otto checks. The context is built again, in the
-        # authenticator's own class, from its members, so a subclass of
-        # Context must take Context's keywords and derive any state of its
-        # own from them.
+        # the same scopes Otto checks.
+        #
+        # The widened context is built in the authenticator's own class from
+        # Context's members, so state a subclass derives from the scopes is
+        # derived again. A subclass whose #initialize does not accept those
+        # keywords alone raises ArgumentError there; it gets a copy instead,
+        # with its instance variables and only Context's #initialize run, so
+        # the request does not fail. State such a subclass derived from the
+        # scopes is then the old state.
         def with_implied_scopes(context)
           implied = context.scopes.flat_map { |scope| @implied_scopes.fetch(scope, []) } - context.scopes
           return context if implied.empty?
 
-          context.class.new(**context.to_h, scopes: context.scopes + implied.uniq)
-        rescue ArgumentError => e
-          raise TypeError, "MCP implied_scopes builds #{context.class} again from the members of Otto::MCP::Auth::Context, " \
-                           "which raised #{e.class}. A subclass must accept them.", cause: nil
+          scopes = context.scopes + implied.uniq
+          begin
+            context.class.new(**context.to_h, scopes: scopes)
+          rescue ArgumentError
+            copy_with_scopes(context, scopes)
+          end
         end
+
+        def copy_with_scopes(context, scopes)
+          widened = context.class.allocate
+          context.instance_variables.each { |name| widened.instance_variable_set(name, context.instance_variable_get(name)) }
+          CONTEXT_INITIALIZE.bind_call(widened, **context.to_h, scopes: scopes)
+          widened
+        end
+
+        CONTEXT_INITIALIZE = Context.instance_method(:initialize)
+        private_constant :CONTEXT_INITIALIZE
 
         def audience_accepted?(context, env)
           return true if @resource_uri.nil? || context.issued_for?(@resource_uri)

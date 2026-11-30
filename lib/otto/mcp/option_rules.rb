@@ -46,7 +46,7 @@ class Otto
         when :cache_ttl_ms then non_negative(key, value)
         when :caller_rate_limits then caller_rate_limits(value)
         when :rate_limit_counter then callable(key, value, 'key, period_seconds')
-        when :max_body_bytes then value == false ? false : positive(key, value)
+        when :max_body_bytes, :refused_tokens_per_minute then value == false ? false : positive(key, value)
         when :audit then callable(key, value, 'entry')
         when :input_request_origins then input_request_origins(value)
         else value

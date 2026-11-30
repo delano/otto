@@ -15,6 +15,31 @@ RSpec.describe Otto::MCP, 'rate limiting features' do
   end
 
   describe 'Otto::MCP::RateLimiter' do
+    describe '.general_exempt?' do
+      def request_for(path, method: 'POST', content_type: 'application/json')
+        Rack::Attack::Request.new(Rack::MockRequest.env_for(path, method: method, 'CONTENT_TYPE' => content_type))
+      end
+
+      it 'leaves out a JSON POST to the exact path of a registered endpoint' do
+        Otto::MCP::RateLimiter.register_endpoint('/mcp')
+
+        expect(Otto::MCP::RateLimiter.general_exempt?(request_for('/mcp'))).to be(true)
+        expect(Otto::MCP::RateLimiter.general_exempt?(request_for('/mcp', content_type: 'text/plain'))).to be(false)
+        expect(Otto::MCP::RateLimiter.general_exempt?(request_for('/mcp', method: 'GET'))).to be(false)
+        expect(Otto::MCP::RateLimiter.general_exempt?(request_for('/mcp/other'))).to be(false)
+      end
+
+      # The env key and the default path are where the MCP throttles look
+      # for an endpoint that was not configured. Neither leaves a request out
+      # of the general limit.
+      it 'leaves nothing out before an endpoint is registered' do
+        request = request_for('/mcp')
+        request.env['otto.mcp_http_endpoint'] = '/mcp'
+
+        expect(Otto::MCP::RateLimiter.general_exempt?(request)).to be(false)
+      end
+    end
+
     describe '.configure_rack_attack!' do
       before do
         if defined?(Rack::Attack)

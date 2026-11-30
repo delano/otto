@@ -5,7 +5,8 @@ Added
   followed through every step. A token with the broader scope is granted the
   narrower ones in the lists, in the check on every call and in the
   ``Otto::MCP::Auth::Context`` a handler reads, which is built again in the
-  authenticator's class from the members of ``Context``. The 2026-07-28
+  authenticator's class from the members of ``Context``, or copied with its
+  instance variables when that class needs keywords of its own. The 2026-07-28
   text says "Servers **MUST** account for scope hierarchies, where a broader
   scope implies narrower ones, when deciding whether a token is sufficient
   for an operation." (``basic/authorization/index.mdx`` lines 424 and 425).
@@ -23,17 +24,21 @@ Changed
   on any endpoint, and ``Otto::MCP::Options.normalize`` leaves both out
   unless they are given.
 
-- A ``POST`` to an MCP endpoint's path is left out of Otto's general
-  throttle of ``100`` requests a minute per IP address, which counted an
-  endpoint whose path does not start with ``/_`` and applied whenever it was
-  lower than the MCP limit.
+- A ``POST`` with ``Content-Type: application/json`` to the path of an MCP
+  endpoint configured in the process is left out of Otto's general throttle
+  of ``100`` requests a minute per IP address, which counted an endpoint
+  whose path does not start with ``/_`` and applied whenever it was lower
+  than the MCP limit. ``Otto::MCP::RateLimiter.general_exempt?`` decides it
+  from the registered endpoints; there is no registry of exemptions.
 
 - A tool or resource handler that raises ``Otto::ForbiddenError``, such as
-  ``Otto::Security::AuthorizationError``, is answered as a route answers the
-  error: ``403``, or the status the application registered with
-  ``register_error_handler``, with that status as the JSON-RPC code and the
-  route's body in ``data``, under both revisions, and the audit outcome
-  ``forbidden``. It got ``500`` and ``-32603``.
+  ``Otto::Security::AuthorizationError``, is answered with the body a route
+  gives the error, under both revisions, and the audit outcome
+  ``forbidden``. A tool gets ``200`` and a tool result with
+  ``isError: true``. A resource gets ``403`` with the code ``403``, or the answer to an
+  unregistered resource if the application registered the error as ``404``.
+  The registered status is not copied to the response. It got ``500`` and
+  ``-32603``.
 
 - A refused MCP token is logged: a request with no ``Authorization`` header
   at info, and a header of another scheme, a malformed one or a refused token

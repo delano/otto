@@ -160,17 +160,33 @@ class Otto
         [403, { 'content-type' => 'application/json', 'www-authenticate' => challenge }, [JSON.generate(body.compact)]]
       end
 
-      # The answer to a handler that raised Otto::ForbiddenError. See
-      # {Otto::MCP::HandlerRefusal}.
+      # The tool result for a tool handler that raised
+      # Otto::ForbiddenError. See {Otto::MCP::HandlerRefusal}.
+      #
+      # @param error [Otto::ForbiddenError]
+      # @param env [Hash] Rack env
+      # @param name [String] the tool whose handler refused
+      # @return [Hash] a tool result with +isError: true+
+      # @api private
+      def forbidden_tool_result(error, env, name)
+        body, = HandlerRefusal.resolve(@otto, error, env, tool: name, client_id: caller_in(env)&.client_id)
+        HandlerRefusal.tool_result(body)
+      end
+
+      # The answer to a resource handler that raised Otto::ForbiddenError.
+      # See {Otto::MCP::HandlerRefusal}.
       #
       # @param id [String, Integer, nil] JSON-RPC id of the request
       # @param error [Otto::ForbiddenError]
       # @param env [Hash] Rack env
-      # @param target [Hash] the tool or resource whose handler refused
+      # @param uri [String] the resource whose handler refused
+      # @yieldreturn [Array] the revision's answer to a resource that is not
+      #   registered, given when the application registered the error as 404
       # @return [Array] Rack response
       # @api private
-      def forbidden_response(id, error, env, target)
-        HandlerRefusal.response(@otto, id, error, env, target.merge(client_id: caller_in(env)&.client_id))
+      def forbidden_resource_response(id, error, env, uri)
+        body, hidden = HandlerRefusal.resolve(@otto, error, env, resource: uri, client_id: caller_in(env)&.client_id)
+        hidden ? yield : HandlerRefusal.resource_response(id, body)
       end
 
       # Log a handler failure without the exception's message, which can contain
@@ -276,7 +292,7 @@ class Otto
         rescue InsufficientScopeError => e
           return [insufficient_scope_response(id, e, env, resource: uri), 'refused_scope']
         rescue Otto::ForbiddenError => e
-          return [forbidden_response(id, e, env, resource: uri), 'forbidden']
+          return [forbidden_resource_response(id, e, env, uri) { resource_not_found(id, uri) }, 'forbidden']
         rescue StandardError => e
           log_failure('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
           return [error_response(id, -32_603, 'Internal error', 'Resource read failed'), 'failed']
@@ -284,7 +300,11 @@ class Otto
 
         return [success_response(id, resource), 'ok'] if resource
 
-        [error_response(id, -32_002, 'Resource not found', "Resource not found: #{uri}"), 'invalid_request']
+        [resource_not_found(id, uri), 'invalid_request']
+      end
+
+      def resource_not_found(id, uri)
+        error_response(id, -32_002, 'Resource not found', "Resource not found: #{uri}")
       end
 
       def handle_tools_list(data, env)
@@ -315,7 +335,7 @@ class Otto
       rescue InsufficientScopeError => e
         [insufficient_scope_response(id, e, env, tool: name), 'refused_scope']
       rescue Otto::ForbiddenError => e
-        [forbidden_response(id, e, env, tool: name), 'forbidden']
+        [success_response(id, forbidden_tool_result(e, env, name)), 'forbidden']
       rescue StandardError => e
         code = e.is_a?(OutputValidationError) ? 'tool_output_invalid' : 'tool_failed'
         log_failure('MCP tool call failed', env, e, code: code, tool: name)

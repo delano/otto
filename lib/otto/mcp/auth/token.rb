@@ -122,19 +122,20 @@ class Otto
           # Fail closed: this middleware is only mounted when MCP auth was
           # requested, so a missing authenticator is a misconfiguration, not a
           # licence to serve the endpoint unauthenticated (issue #258).
-          auth      = @security_config&.mcp_auth
-          presented = CREDENTIAL_ENV_KEYS.any? { |key| !env[key].to_s.empty? }
-          ip        = Otto::Request.new(env).ip if @refusal_limit && presented
-          if ip && (limited = @refusal_limit.refusal(env, ip))
+          auth       = @security_config&.mcp_auth
+          credential = CREDENTIAL_ENV_KEYS.map { |key| env[key].to_s }.reject(&:empty?).join(',')
+          client     = RefusalLimit.client_key(env) if @refusal_limit && !credential.empty?
+          if client && (limited = @refusal_limit.refusal(env, client, credential))
             CREDENTIAL_ENV_KEYS.each { |key| env.delete(key) }
             return limited
           end
 
-          outcome, refusal = authenticate(auth, env)
+          outcome, refusal = authenticate_counted(auth, env, client)
           if refusal
-            @refusal_limit.record(ip) if ip
+            @refusal_limit.record_refusal(env, client) if client
             return refusal
           end
+          @refusal_limit.record_verified(credential) if client
 
           if outcome.is_a?(Otto::MCP::Auth::Context)
             env[AUTH_ENV_KEY]    = outcome
@@ -145,6 +146,15 @@ class Otto
         end
 
         private
+
+        # An authenticator that raises, as a JWT decoder can on a malformed
+        # token, is counted as a refusal before the error goes on.
+        def authenticate_counted(auth, env, client)
+          authenticate(auth, env)
+        rescue Otto::MCP::AuthenticatorError
+          @refusal_limit.record_refusal(env, client) if client
+          raise
+        end
 
         # The refusal is built before the credential headers are removed,
         # since its challenge says whether a token was presented.

@@ -63,6 +63,51 @@ RSpec.describe 'MCP limit on refused tokens per IP address' do # rubocop:disable
     expect(call_from(app, '203.0.113.9')[0]).to eq(401)
   end
 
+  # IP privacy masks an address to its range before the application sees
+  # it. The count is kept per full address, so a neighbour in that range is
+  # not held off.
+  it 'counts each full address apart within one masked range' do
+    app = build_app(refused_tokens_per_minute: 2)
+    2.times { call_from(app, '203.0.113.9', token: 'bad') }
+
+    expect(call_from(app, '203.0.113.9', token: 'token-a')[0]).to eq(429)
+    expect(call_from(app, '203.0.113.200', token: 'token-a')[0]).to eq(200)
+  end
+
+  it 'passes a credential accepted before the ban' do
+    app = build_app(refused_tokens_per_minute: 2)
+    expect(call_from(app, '203.0.113.9', token: 'token-a')[0]).to eq(200)
+    2.times { call_from(app, '203.0.113.9', token: 'bad') }
+
+    expect(call_from(app, '203.0.113.9', token: 'token-a')[0]).to eq(200)
+    expect(call_from(app, '203.0.113.9', token: 'bad')[0]).to eq(429)
+  end
+
+  # A JWT decoder raises on a malformed token. Those count as refusals.
+  it 'counts an authenticator that raises' do
+    raising = ->(_token, _env) { raise ArgumentError, 'malformed' }
+    app = create_minimal_otto.tap do |built|
+      built.enable_mcp!(http_endpoint: '/mcp', authenticator: raising, rate_limit_counter: MCPTestCounter.new,
+        refused_tokens_per_minute: 2)
+    end
+    env      = -> { modern_env('tools/list', {}, token: 'junk', headers: { 'REMOTE_ADDR' => '203.0.113.9' }) }
+    statuses = Array.new(3) { app.call(env.call)[0] }
+
+    expect(statuses).to eq([500, 500, 429])
+  end
+
+  it 'logs the start of a ban once, not each refused request' do
+    log      = StringIO.new
+    previous = Otto.logger
+    Otto.logger = Logger.new(log)
+    app = build_app(refused_tokens_per_minute: 2)
+    6.times { call_from(app, '203.0.113.9', token: 'bad') }
+
+    expect(log.string.scan('MCP address refused for too many refused tokens').size).to eq(1)
+  ensure
+    Otto.logger = previous
+  end
+
   it 'does not count tokens the authenticator accepted' do
     app = build_app(refused_tokens_per_minute: 2)
     5.times { expect(call_from(app, '203.0.113.9', token: 'token-a')[0]).to eq(200) }

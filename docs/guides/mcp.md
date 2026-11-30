@@ -1291,18 +1291,21 @@ Otto.
 
 A limit that high would let one address make the authenticator verify `600`
 made-up tokens a minute, which is costly when it introspects each one. So an
-address whose tokens the authenticator refused `refused_tokens_per_minute`
-times in a minute, `30` by default, gets `429` with `Retry-After: 60` for its
-next requests that present a credential, for 60 seconds, and the
-authenticator does not run for them. A request without a credential is not
-counted or refused by it. The count is kept with `Rack::Attack::Fail2Ban` in
-the store of `Rack::Attack.cache`; without a store, or when the store cannot
-be reached, the requests go to the authenticator. Addresses are compared as
-`Otto::Request#ip` gives them, so with IP privacy the callers in one masked
-range share the count, as do the callers of a hosted client behind one
-address: one of them sending bad tokens can hold the others off for a minute.
-Raise the limit, or set it to `false`, where that matters more than the
-authenticator's cost.
+address whose tokens the authenticator refused, or raised on,
+`refused_tokens_per_minute` times in a minute, `30` by default, gets `429`
+with `Retry-After: 60` for its next requests that present a credential, for
+60 seconds, and the authenticator does not run for them. A credential the
+authenticator accepted in the last five minutes still passes, so a caller
+whose token works is not held off by a neighbour's bad ones. A request
+without a credential is not counted or refused. The count is kept with
+`Rack::Attack::Fail2Ban` in the store of `Rack::Attack.cache`, which holds
+only digests of addresses and accepted credentials; without a store, or when
+the store cannot be reached, the requests go to the authenticator. Each full
+address is counted apart, by the hash IP privacy computes before masking,
+so callers in one masked range do not share the count. Callers of a hosted
+client behind one address do: a new or refreshed token from that address
+waits out a ban one of them caused. Raise the limit, or set it to `false`,
+where that matters more than the authenticator's cost.
 
 A `POST` with `Content-Type: application/json` to an MCP endpoint's path is
 left out of Otto's general throttle of 100 requests a minute per address,

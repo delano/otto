@@ -121,6 +121,10 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
             @plan = plan
             super(**members)
           end
+
+          def to_h
+            super.merge(plan: plan, plan_label: plan.upcase)
+          end
         end
         issued = plan_context.new(plan: 'pro', subject: 'cust_1', scopes: 'files', audience: resource_uri)
         auth   = described_class.new(->(_token, _env) { issued }, resource_uri: resource_uri,
@@ -130,6 +134,7 @@ RSpec.describe Otto::MCP::Auth::BearerAuth do
 
         expect(widened).to be_a(plan_context).and be_frozen
         expect([widened.plan, widened.scopes]).to eq(['pro', %w[files files:read]])
+        expect(widened.to_h).to include(plan_label: 'PRO', audience: [resource_uri])
         expect(issued.scopes).to eq(%w[files])
       end
     end

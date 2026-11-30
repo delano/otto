@@ -79,11 +79,13 @@ class Otto
         #
         # @param env [Hash] Rack env
         # @param client [String, nil] from {.client_key}
-        # @param credential [String] the credential headers' values
+        # @param credential [String] the credential recognized by the authenticator
         # @return [Array, nil] Rack response
         def refusal(env, client, credential)
-          return nil unless active?(client) && ::Rack::Attack::Fail2Ban.banned?(discriminator(client))
-          return nil if ::Rack::Attack.cache.read(verified_key(credential))
+          blocked = with_cache(client) do
+            ::Rack::Attack::Fail2Ban.banned?(discriminator(client)) && !::Rack::Attack.cache.read(verified_key(credential))
+          end
+          return nil unless blocked
 
           error = { code: TOO_MANY_REQUESTS, message: 'Rate limit exceeded',
                     data: { retry_after: BAN_SECONDS, limit: @limit, period: PERIOD } }
@@ -97,11 +99,12 @@ class Otto
         # @param client [String, nil] from {.client_key}
         # @return [void]
         def record_refusal(env, client)
-          return unless active?(client)
-
-          key = discriminator(client)
-          ::Rack::Attack::Fail2Ban.filter(key, maxretry: @limit, findtime: PERIOD, bantime: BAN_SECONDS) { true }
-          return unless ::Rack::Attack::Fail2Ban.banned?(key)
+          banned = with_cache(client) do
+            key = discriminator(client)
+            ::Rack::Attack::Fail2Ban.filter(key, maxretry: @limit, findtime: PERIOD, bantime: BAN_SECONDS) { true }
+            ::Rack::Attack::Fail2Ban.banned?(key)
+          end
+          return unless banned
 
           Otto.structured_log(:warn, 'MCP address refused for too many refused tokens',
             Otto::LoggingHelpers.request_context(env).merge(limit: @limit, ban_seconds: BAN_SECONDS))
@@ -112,15 +115,18 @@ class Otto
         # @param credential [String]
         # @return [void]
         def record_verified(credential)
-          return unless active?(credential)
-
-          ::Rack::Attack.cache.write(verified_key(credential), 1, VERIFIED_SECONDS)
+          with_cache(credential) { ::Rack::Attack.cache.write(verified_key(credential), 1, VERIFIED_SECONDS) }
         end
 
         private
 
-        def active?(value)
-          !value.nil? && defined?(::Rack::Attack::Fail2Ban) && !::Rack::Attack.cache.store.nil?
+        def with_cache(value)
+          return if value.nil? || !defined?(::Rack::Attack::Fail2Ban) || ::Rack::Attack.cache.store.nil?
+
+          yield
+        rescue StandardError
+          # The limiter is best effort. Cache failures leave authentication in charge.
+          nil
         end
 
         # The address is digested so the store does not hold it.

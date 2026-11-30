@@ -83,6 +83,15 @@ RSpec.describe 'MCP limit on refused tokens per IP address' do # rubocop:disable
     expect(call_from(app, '203.0.113.9', token: 'bad')[0]).to eq(429)
   end
 
+  it 'recognizes an accepted credential independently of other headers and scheme formatting' do
+    app = build_app(refused_tokens_per_minute: 1)
+    expect(call_from(app, '203.0.113.9', token: 'token-a').first).to eq(200)
+    expect(call_from(app, '203.0.113.9', token: 'bad').first).to eq(401)
+    headers = { 'REMOTE_ADDR' => '203.0.113.9', 'HTTP_AUTHORIZATION' => 'bearer   token-a', 'HTTP_X_MCP_TOKEN' => 'unused' }
+
+    expect(app.call(modern_env('tools/list', headers: headers)).first).to eq(200)
+  end
+
   # A JWT decoder raises on a malformed token. Those count as refusals.
   it 'counts an authenticator that raises' do
     raising = ->(_token, _env) { raise ArgumentError, 'malformed' }
@@ -111,6 +120,59 @@ RSpec.describe 'MCP limit on refused tokens per IP address' do # rubocop:disable
   it 'does not count tokens the authenticator accepted' do
     app = build_app(refused_tokens_per_minute: 2)
     5.times { expect(call_from(app, '203.0.113.9', token: 'token-a')[0]).to eq(200) }
+  end
+
+  it 'leaves headers without a usable bearer token outside the refusal limit' do
+    app = build_app(refused_tokens_per_minute: 1)
+    ignored_headers = [{ 'HTTP_X_MCP_TOKEN' => 'unused' }, { 'HTTP_AUTHORIZATION' => 'Bearer' }]
+    ignored_headers.each do |headers|
+      env = modern_env('tools/list', headers: headers.merge('REMOTE_ADDR' => '203.0.113.9'))
+      expect(app.call(env).first).to eq(401)
+    end
+    expect(verified).to be_empty
+    expect(call_from(app, '203.0.113.9', token: 'token-a').first).to eq(200)
+  end
+
+  it 'authenticates and scrubs both credential headers when the ban lookup raises' do
+    allow(Rack::Attack.cache.store).to receive(:read).and_raise(IOError, 'cache unavailable')
+    app = build_app
+    credentials = { 'HTTP_AUTHORIZATION' => 'Bearer token-a', 'HTTP_X_MCP_TOKEN' => 'unused' }
+    completion_headers = []
+    app.on_request_complete { |request, _response, _duration| completion_headers << request.env.slice(*credentials.keys) }
+    env = modern_env('tools/list', headers: credentials.merge('REMOTE_ADDR' => '203.0.113.9'))
+
+    expect(app.call(env).first).to eq(200)
+    expect(completion_headers).to eq([{}])
+    expect(verified).to eq(['token-a'])
+  end
+
+  it 'authenticates when looking up an accepted credential during a ban raises' do
+    store = Rack::Attack.cache.store
+    allow(store).to receive(:read).and_call_original
+    allow(store).to receive(:read).with(/verified_credential/).and_raise(IOError, 'cache unavailable')
+    app = build_app(refused_tokens_per_minute: 1)
+
+    expect(call_from(app, '203.0.113.9', token: 'bad').first).to eq(401)
+    expect(call_from(app, '203.0.113.9', token: 'token-a').first).to eq(200)
+  end
+
+  it 'preserves the authentication refusal when incrementing its counter raises' do
+    allow(Rack::Attack.cache.store).to receive(:increment).and_raise(IOError, 'cache unavailable')
+    app = build_app
+    env = modern_env('tools/list', token: 'bad', headers: { 'REMOTE_ADDR' => '203.0.113.9' })
+    status, headers, = app.call(env)
+
+    expect(status).to eq(401)
+    expect(headers['www-authenticate']).to include('error="invalid_token"')
+    expect(verified).to eq(['bad'])
+  end
+
+  it 'preserves successful authentication when remembering a credential raises' do
+    allow(Rack::Attack.cache.store).to receive(:write).and_raise(IOError, 'cache unavailable')
+    app = build_app
+
+    expect(call_from(app, '203.0.113.9', token: 'token-a').first).to eq(200)
+    expect(verified).to eq(['token-a'])
   end
 
   it 'defaults to 30 refusals a minute' do

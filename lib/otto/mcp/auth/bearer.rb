@@ -128,6 +128,12 @@ class Otto
           with_implied_scopes(context) if audience_accepted?(context, env) && issuer_accepted?(context, env)
         end
 
+        # The credential that would reach the verifier, or nil.
+        # @api private
+        def credential_for_limit(env)
+          self.class.token(env)
+        end
+
         # @param env [Hash] Rack env
         # @param error [String, nil] RFC 6750 error code
         # @param scopes [Array<String>, nil] scopes to name; the configured
@@ -201,12 +207,13 @@ class Otto
         def copy_with_scopes(context, scopes)
           widened = context.class.allocate
           context.instance_variables.each { |name| widened.instance_variable_set(name, context.instance_variable_get(name)) }
-          CONTEXT_INITIALIZE.bind_call(widened, **context.to_h, scopes: scopes)
+          CONTEXT_INITIALIZE.bind_call(widened, **CONTEXT_TO_H.bind_call(context), scopes: scopes)
           widened
         end
 
         CONTEXT_INITIALIZE = Context.instance_method(:initialize)
-        private_constant :CONTEXT_INITIALIZE
+        CONTEXT_TO_H       = Context.instance_method(:to_h)
+        private_constant :CONTEXT_INITIALIZE, :CONTEXT_TO_H
 
         def audience_accepted?(context, env)
           return true if @resource_uri.nil? || context.issued_for?(@resource_uri)

@@ -328,7 +328,7 @@ raise Otto::MCP::ToolError, 'That name is taken. Choose another.'
 ```
 
 An `Otto::ForbiddenError`, such as `Otto::Security::AuthorizationError`, gets
-`403`, as described under
+a tool result with `isError: true`, as described under
 [Require scopes for a tool or resource](#require-scopes-for-a-tool-or-resource).
 Any other exception produces a JSON-RPC internal error with a fixed message.
 Otto logs the exception class, a code (`tool_failed`), an `error_id` and a
@@ -567,22 +567,26 @@ this object is for the handler to decide, as in Otto's
 `env['otto.mcp.auth']` and check ownership before acting.
 
 A handler that raises `Otto::Security::AuthorizationError`, or any other
-`Otto::ForbiddenError`, gets what the same error gets from a route:
+`Otto::ForbiddenError`, gets the body the same error gets from a route: the
+Hash the block registered with `register_error_handler` returns, or
+`{ "error": "AuthorizationError", "message": "..." }`. Invalid UTF-8 in it is
+replaced with U+FFFD.
 
-- **Status.** Otto's own registration gives `403`. A status the application
-  registered with `register_error_handler` replaces it, for example `404` to
-  hide another tenant's objects. The JSON-RPC code is the status, and the
-  message is its reason phrase, such as `Forbidden`.
-- **`data`.** The body the route would have: the Hash the registered block
-  returns, or `{ "error": "AuthorizationError", "message": "..." }`. Invalid
-  UTF-8 in it is replaced with U+FFFD.
+- **Tool.** `200` and a tool result with `isError: true` whose text is the
+  body as JSON, so the model reads the refusal, as it reads an
+  `Otto::MCP::ToolError`.
+- **Resource.** `403` and a JSON-RPC error with the code `403`
+  (`Forbidden`) and the body in `data`. If the application registered the
+  error as `404` to hide another tenant's objects, the read is answered as a
+  read of a resource that is not registered.
 - **Log.** A line at the registered level, `warn` by default, with the tool
   or resource, the client ID and the error's `to_log_data` under `refusal`.
 - **Audit.** The [audit](#audit-log) outcome is `forbidden`.
 
-There is no `WWW-Authenticate` challenge, since no scope would help. Raise
-`Otto::MCP::ToolError` instead for a refusal the model should read as a tool
-result.
+A status the application registered is never copied to the MCP response.
+Under MCP a status has a meaning of its own: `404` with `-32601` says the
+method is unknown. There is no `WWW-Authenticate` challenge, since no scope
+would help.
 
 ```ruby
 otto.register_mcp_tool('delete_post', description: 'Delete a post.', input_schema: schema) do |arguments, env|
@@ -1471,7 +1475,8 @@ they have an empty body, so only their HTTP status applies there (see
 | `arguments` of a `tools/call` that is not an object, `null` and `false` included | `400`, `-32602`; the handler does not run |
 | The authenticator raises | `500`, from Otto's error handling, as `Otto::MCP::AuthenticatorError` |
 | `Otto::MCP::ToolError` | `200`, a tool result with `isError: true` |
-| Handler raises `Otto::ForbiddenError`, such as `Otto::Security::AuthorizationError` | `403`, `403` (`Forbidden`), or the status the application registered for the error; the route's body in `data`, and no challenge |
+| Tool handler raises `Otto::ForbiddenError`, such as `Otto::Security::AuthorizationError` | `200`, a tool result with `isError: true` whose text is the route's body |
+| Resource handler raises `Otto::ForbiddenError` | `403`, `403` (`Forbidden`), the route's body in `data`, and no challenge; the answer to an unregistered resource if the application registered the error as `404` |
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | Input request URL not sent | `500`, `-32603`; the reason is logged, the URL is not |
 | Request body larger than `max_body_bytes` | `413`, `413` (`Content Too Large`) |

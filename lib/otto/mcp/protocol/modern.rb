@@ -217,7 +217,7 @@ class Otto
           @protocol.insufficient_scope_response(@id, e, env, tool: name)
         rescue Otto::ForbiddenError => e
           @outcome = 'forbidden'
-          @protocol.forbidden_response(@id, e, env, tool: name)
+          complete(@protocol.forbidden_tool_result(e, env, name))
         rescue Halt
           raise
         rescue StandardError => e
@@ -231,7 +231,7 @@ class Otto
 
           env[Protocol::CALL_ENV_KEY] = invocation(params, meta, env, nil)
           resource = @registry.read_resource(uri, env)
-          return error(-32_602, 'Resource not found', { uri: uri[0, MAX_ECHOED_NAME_CHARS] }) unless resource
+          return resource_not_found(uri) unless resource
 
           # A handler is given the request and may answer differently for
           # each caller, so what it returns is never shared or kept.
@@ -242,12 +242,16 @@ class Otto
           @protocol.insufficient_scope_response(@id, e, env, resource: uri)
         rescue Otto::ForbiddenError => e
           @outcome = 'forbidden'
-          @protocol.forbidden_response(@id, e, env, resource: uri)
+          @protocol.forbidden_resource_response(@id, e, env, uri) { resource_not_found(uri) }
         rescue Halt
           raise
         rescue StandardError => e
           @outcome = 'failed'
           internal_error('MCP resource read failed', env, e, code: 'resource_failed', resource: uri)
+        end
+
+        def resource_not_found(uri)
+          error(-32_602, 'Resource not found', { uri: uri[0, MAX_ECHOED_NAME_CHARS] })
         end
 
         def failure_details(error)

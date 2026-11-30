@@ -621,10 +621,12 @@ otto.enable_mcp!(
 - A token with `files:read` is granted nothing broader.
 - The `Context` in `env['otto.mcp.auth']` has the granted scopes and the scopes
   they imply, so a handler checks the same scopes Otto checks. When a scope
-  implies another, Otto builds the context again, in the class the
-  authenticator returned, from the members of `Context`. A subclass must
-  accept those keywords and derive any state of its own from them. One that
-  cannot be built that way raises `TypeError`, and the request gets `500`.
+  implies another, the context is a copy of the one the authenticator
+  returned, of the same class and with its instance variables, with the
+  wider scopes. Only `Context`'s own `#initialize` runs for the copy, so a
+  subclass may take keywords of its own. State a subclass derives from the
+  scopes in its `#initialize` is not derived again: derive it in a method
+  instead.
 - Each key and value is an OAuth scope token. Anything else, or a Hash that is
   empty, raises `ArgumentError` at boot.
 

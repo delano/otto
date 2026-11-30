@@ -1247,6 +1247,7 @@ Strings. Providing two spellings of one option with different values raises
 | `cache_ttl_ms` | `mcp_cache_ttl_ms` | `0` | `ttlMs` of `server/discover` and list results. |
 | `caller_rate_limits` | `mcp_caller_rate_limits` | `{ requests_per_minute: 120, tool_calls_per_minute: 20 }` with an authenticator | Limits per verified caller, and optionally per tenant. `false` turns them off; hosted refuses it. See [Limits per caller](#limits-per-caller). |
 | `rate_limit_counter` | `mcp_rate_limit_counter` | the store of `Rack::Attack.cache` when it has one | Object that responds to `call(key, period_seconds)` and returns the new count. A failure refuses the request with `503`. Needs `authenticator`. Otto's `#inspect` output shows it as `[REDACTED]`. |
+| `refused_tokens_per_minute` | `mcp_refused_tokens_per_minute` | `30` | Tokens an IP address may have refused in a minute before its requests with a credential get `429` for 60 seconds without reaching the authenticator. `false` turns it off. Counts in the store of `Rack::Attack.cache`, and only with `enable_rate_limiting`. See [Rate limiting and validation](#rate-limiting-and-validation). |
 | `max_body_bytes` | `mcp_max_body_bytes` | `1048576` | Largest request body read. `false` turns the limit off; hosted refuses it. |
 | `audit` | `mcp_audit` | none | Object that responds to `call(entry)`, given each [audit](#audit-log) entry. Otto's `#inspect` output shows it as `[REDACTED]`. |
 | `input_request_origins` | `mcp_input_request_origins` | none | Array of `http://` or `https://` origins, a host and an optional port, that an input request URL may point to. `[]` admits none. Needed on a hosted endpoint that sends input requests. |
@@ -1282,10 +1283,24 @@ needs an authenticator and a counter, therefore defaults to `600` requests a
 minute per address, five times the default request limit per caller, and to
 `tools_per_minute: false`: tool calls are counted per caller and tenant only.
 An endpoint that cannot count callers keeps `60` and `20`, so its tool calls
-are always limited. The limit per address stays, as a guard against a flood
-of requests that the authenticator would otherwise have to verify. Set
-`requests_per_minute` to what the busiest address needs, or set
-`enable_rate_limiting: false` and limit addresses in front of Otto.
+are always limited. Set `requests_per_minute` to what the busiest address
+needs, or set `enable_rate_limiting: false` and limit addresses in front of
+Otto.
+
+A limit that high would let one address make the authenticator verify `600`
+made-up tokens a minute, which is costly when it introspects each one. So an
+address whose tokens the authenticator refused `refused_tokens_per_minute`
+times in a minute, `30` by default, gets `429` with `Retry-After: 60` for its
+next requests that present a credential, for 60 seconds, and the
+authenticator does not run for them. A request without a credential is not
+counted or refused by it. The count is kept with `Rack::Attack::Fail2Ban` in
+the store of `Rack::Attack.cache`; without a store, or when the store cannot
+be reached, the requests go to the authenticator. Addresses are compared as
+`Otto::Request#ip` gives them, so with IP privacy the callers in one masked
+range share the count, as do the callers of a hosted client behind one
+address: one of them sending bad tokens can hold the others off for a minute.
+Raise the limit, or set it to `false`, where that matters more than the
+authenticator's cost.
 
 A `POST` to an MCP endpoint's path is left out of Otto's general throttle of
 100 requests a minute per address, whatever the path, so the MCP limits are
@@ -1300,7 +1315,7 @@ The guards run in this order:
 1. Rate limiting per IP address, in `Rack::Attack`
 2. Origin validation
 3. The [body limit](#request-body-size)
-4. Authentication
+4. The limit on refused tokens per IP address, then authentication
 5. The request [limits per caller](#limits-per-caller)
 6. JSON-schema validation
 7. The tool call limits per caller, once the body names `tools/call`
@@ -1480,6 +1495,7 @@ they have an empty body, so only their HTTP status applies there (see
 | Resource or tool handler raises, or a result fails its output schema | `500`, `-32603`; details are logged, not returned to the client |
 | Input request URL not sent | `500`, `-32603`; the reason is logged, the URL is not |
 | Request body larger than `max_body_bytes` | `413`, `413` (`Content Too Large`) |
+| Too many refused tokens from one IP address | `429`, `429`, and `Retry-After: 60` |
 | MCP rate limit per IP address exceeded | `429`, `429` unless general Otto rate limiting overrides the response body |
 | Caller rate limit exceeded | `429`, `429`, and a `Retry-After` header |
 | The caller rate limit counter fails | `503`, `503` (`Service Unavailable`), and `Retry-After: 10` |

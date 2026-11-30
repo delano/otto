@@ -9,6 +9,7 @@ require_relative '../endpoint'
 require_relative '../error_response'
 require_relative '../errors'
 require_relative 'context'
+require_relative 'refusal_limit'
 require_relative '../../core/redacted_inspect'
 
 class Otto
@@ -102,10 +103,13 @@ class Otto
         #   is the authenticator
         # @param protocol_versions [Array<String>] the revisions the endpoint
         #   serves, which decide the body of the 401
-        def initialize(app, security_config = nil, protocol_versions: MODERN_PROTOCOL_VERSIONS)
+        # @param refusal_limit [Otto::MCP::Auth::RefusalLimit, nil] the limit
+        #   on refused credentials per IP address
+        def initialize(app, security_config = nil, protocol_versions: MODERN_PROTOCOL_VERSIONS, refusal_limit: nil)
           @app               = app
           @security_config   = security_config
           @protocol_versions = protocol_versions
+          @refusal_limit     = refusal_limit
         end
 
         def call(env)
@@ -118,9 +122,19 @@ class Otto
           # Fail closed: this middleware is only mounted when MCP auth was
           # requested, so a missing authenticator is a misconfiguration, not a
           # licence to serve the endpoint unauthenticated (issue #258).
-          auth             = @security_config&.mcp_auth
+          auth      = @security_config&.mcp_auth
+          presented = CREDENTIAL_ENV_KEYS.any? { |key| !env[key].to_s.empty? }
+          ip        = Otto::Request.new(env).ip if @refusal_limit && presented
+          if ip && (limited = @refusal_limit.refusal(env, ip))
+            CREDENTIAL_ENV_KEYS.each { |key| env.delete(key) }
+            return limited
+          end
+
           outcome, refusal = authenticate(auth, env)
-          return refusal if refusal
+          if refusal
+            @refusal_limit.record(ip) if ip
+            return refusal
+          end
 
           if outcome.is_a?(Otto::MCP::Auth::Context)
             env[AUTH_ENV_KEY]    = outcome

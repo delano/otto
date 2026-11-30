@@ -124,6 +124,7 @@ class Otto
         @hosted                = options.fetch(:hosted, false)
         @max_body_bytes        = options.fetch(:max_body_bytes, BodyLimit::DEFAULT_MAX_BYTES)
         @authenticator         = build_authenticator(options)
+        @refusal_limit         = build_refusal_limit(options)
 
         @protected_resource_metadata = build_protected_resource_metadata(options)
         @protocol.configure(build_settings(options, caller_limiter))
@@ -188,6 +189,15 @@ class Otto
           mcp_requests_per_minute: options[:requests_per_minute],
           tool_calls_per_minute: options[:tools_per_minute]
         )
+      end
+
+      # The limit on refused credentials per IP address, which applies with
+      # the other limits per address.
+      def build_refusal_limit(options)
+        limit = options.fetch(:refused_tokens_per_minute, Auth::RefusalLimit::DEFAULT_LIMIT)
+        return nil unless @enable_rate_limiting && limit
+
+        Auth::RefusalLimit.new(limit, @http_endpoint, protocol_versions: options[:protocol_versions])
       end
 
       def warn_if_unauthenticated!
@@ -257,7 +267,7 @@ class Otto
           # with a nil config and — now that the middleware fails closed —
           # reject every request, valid token included.
           @otto_instance.use Otto::MCP::Auth::TokenMiddleware, @otto_instance.security_config,
-            protocol_versions: @protocol.settings.protocol_versions
+            protocol_versions: @protocol.settings.protocol_versions, refusal_limit: @refusal_limit
           Otto.logger.debug '[MCP] Token authentication enabled (executes after rate limiting)' if Otto.debug
         end
 

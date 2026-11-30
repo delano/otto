@@ -23,10 +23,12 @@ Changed
   on any endpoint, and ``Otto::MCP::Options.normalize`` leaves both out
   unless they are given.
 
-- A ``POST`` to an MCP endpoint's path is left out of Otto's general
-  throttle of ``100`` requests a minute per IP address, which counted an
-  endpoint whose path does not start with ``/_`` and applied whenever it was
-  lower than the MCP limit.
+- A ``POST`` with ``Content-Type: application/json`` to the path of an MCP
+  endpoint configured in the process is left out of Otto's general throttle
+  of ``100`` requests a minute per IP address, which counted an endpoint
+  whose path does not start with ``/_`` and applied whenever it was lower
+  than the MCP limit. ``Otto::MCP::RateLimiter.general_exempt?`` decides it
+  from the registered endpoints; there is no registry of exemptions.
 
 - A tool or resource handler that raises ``Otto::ForbiddenError``, such as
   ``Otto::Security::AuthorizationError``, is answered with the body a route

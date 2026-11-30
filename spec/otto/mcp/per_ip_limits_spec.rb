@@ -159,6 +159,19 @@ RSpec.describe 'MCP limits per IP address beside the limits per caller' do # rub
       expect(statuses.last).to eq(429)
     end
 
+    # Every MCP message is JSON. A form POST to the same path is served by
+    # another application, or refused, and stays under the general limit.
+    it 'leave the general limit per address on a POST to the endpoint\'s path that is not JSON' do
+      allow(Time).to receive(:now).and_return(Time.at(1_800_000_030))
+      statuses = Array.new(101) do
+        env = Rack::MockRequest.env_for('/mcp', method: 'POST', input: 'a=1', 'CONTENT_TYPE' => 'application/x-www-form-urlencoded')
+        env['REMOTE_ADDR'] = '203.0.113.7'
+        app.call(env).first
+      end
+
+      expect(statuses.last).to eq(429)
+    end
+
     it 'leave the general limit per address on the application\'s other paths' do
       allow(Time).to receive(:now).and_return(Time.at(1_800_000_030))
       statuses = Array.new(101) { request('/elsewhere') }

@@ -1302,13 +1302,14 @@ address: one of them sending bad tokens can hold the others off for a minute.
 Raise the limit, or set it to `false`, where that matters more than the
 authenticator's cost.
 
-A `POST` to an MCP endpoint's path is left out of Otto's general throttle of
-100 requests a minute per address, whatever the path, so the MCP limits are
-the ones that apply to it. Every MCP message is a `POST`. The general throttle
-still counts other methods and the application's other paths. Rack::Attack
+A `POST` with `Content-Type: application/json` to an MCP endpoint's path is
+left out of Otto's general throttle of 100 requests a minute per address,
+whatever the path, so the MCP limits are the ones that apply to it. Every MCP
+message is such a request. The general throttle still counts other methods,
+other content types and the application's other paths. Rack::Attack
 throttles are process-wide and know only the path, so the exemption also
-applies to a `POST` to that path served by another application in the same
-process.
+applies to a JSON `POST` to that path served by another application in the
+same process.
 
 The guards run in this order:
 

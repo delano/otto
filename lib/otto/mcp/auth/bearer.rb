@@ -179,19 +179,29 @@ class Otto
         # The context's scopes, and every scope they imply. A handler reads
         # the same scopes Otto checks.
         #
-        # The copy is of the authenticator's own class and has its instance
-        # variables, but the class's own #initialize is not called again:
-        # only Context's is, with the members and the wider scopes. A
-        # subclass whose #initialize takes other keywords, or derives state
-        # from the scopes, would otherwise fail or differ on every request
-        # that has an implied scope.
+        # The widened context is built in the authenticator's own class from
+        # Context's members, so state a subclass derives from the scopes is
+        # derived again. A subclass whose #initialize does not accept those
+        # keywords alone raises ArgumentError there; it gets a copy instead,
+        # with its instance variables and only Context's #initialize run, so
+        # the request does not fail. State such a subclass derived from the
+        # scopes is then the old state.
         def with_implied_scopes(context)
           implied = context.scopes.flat_map { |scope| @implied_scopes.fetch(scope, []) } - context.scopes
           return context if implied.empty?
 
+          scopes = context.scopes + implied.uniq
+          begin
+            context.class.new(**context.to_h, scopes: scopes)
+          rescue ArgumentError
+            copy_with_scopes(context, scopes)
+          end
+        end
+
+        def copy_with_scopes(context, scopes)
           widened = context.class.allocate
           context.instance_variables.each { |name| widened.instance_variable_set(name, context.instance_variable_get(name)) }
-          CONTEXT_INITIALIZE.bind_call(widened, **context.to_h, scopes: context.scopes + implied.uniq)
+          CONTEXT_INITIALIZE.bind_call(widened, **context.to_h, scopes: scopes)
           widened
         end
 

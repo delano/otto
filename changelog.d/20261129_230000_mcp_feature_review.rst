@@ -4,9 +4,9 @@ Added
 - ``implied_scopes:`` maps a scope to the narrower scopes it implies,
   followed through every step. A token with the broader scope is granted the
   narrower ones in the lists, in the check on every call and in the
-  ``Otto::MCP::Auth::Context`` a handler reads, a copy of the
-  authenticator's context, of its class and with its instance variables,
-  made without calling a subclass's ``#initialize``. The 2026-07-28
+  ``Otto::MCP::Auth::Context`` a handler reads, which is built again in the
+  authenticator's class from the members of ``Context``, or copied with its
+  instance variables when that class needs keywords of its own. The 2026-07-28
   text says "Servers **MUST** account for scope hierarchies, where a broader
   scope implies narrower ones, when deciding whether a token is sufficient
   for an operation." (``basic/authorization/index.mdx`` lines 424 and 425).

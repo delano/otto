@@ -47,12 +47,6 @@ Changed
 Fixed
 -----
 
-- The protected resource metadata is served at the path the
-  ``WWW-Authenticate`` challenge names: the well-known path followed by the
-  path of ``resource_uri``. It was served after the endpoint path, so an
-  endpoint whose path differs from that of ``resource_uri`` named a URL that
-  answered ``404``. The path is matched exactly, never as a route pattern.
-
 - On an endpoint that serves both revisions, the ``-32022`` to a request
   whose header and ``_meta`` both name ``2024-11-05`` lists only
   ``2026-07-28``. It listed ``2024-11-05`` too, so a client that chose from

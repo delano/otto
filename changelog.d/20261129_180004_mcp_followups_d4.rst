@@ -22,7 +22,7 @@ Changed
 - Under ``2024-11-05``, a ``tools/call`` whose ``arguments`` fail a declared
   tool's input schema gets ``400`` and ``-32602`` with the message
   ``Invalid params`` and the violations in ``data``, with or without
-  ``enable_validation``. It got a tool result with ``isError: true``. The
+  ``enable_validation``. The
   ``2024-11-05`` text lists "Invalid arguments" under "**Protocol Errors**"
   (``server/tools.mdx`` lines 231 to 233). Under ``2026-07-28`` such
   arguments are still a tool result, and no handler runs under either.

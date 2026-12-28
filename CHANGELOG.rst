@@ -1733,6 +1733,15 @@ Added
 - Added ``#authorization_failure`` helper to ``AuthStrategy`` base class for consistent error signaling across strategy implementations.
 - Extracted ``#strategy_auth_method`` private helper to handle anonymous strategy classes (common in tests) that have a nil ``#name``.
 
+.. _changelog-2.1.1:
+
+2.1.1 — 2026-05-26
+==================
+
+Tagged, but not published to RubyGems. Otto's code is unchanged from 2.1.0.
+
+- The release workflow is pinned to Ruby 3.3. (#135)
+
 .. _changelog-2.1.0:
 
 2.1.0 — 2026-05-27
@@ -1948,6 +1957,8 @@ AI Assistance
 2.0.0.pre6
 ==========
 
+Never tagged or published. These changes first shipped in 2.0.0.pre7.
+
 Changed
 -------
 
@@ -1972,6 +1983,8 @@ AI Assistance
 
 2.0.0.pre5 — 2025-10-21
 =======================
+
+Never tagged or published. These changes first shipped in 2.0.0.pre7.
 
 Added
 -----
@@ -2001,32 +2014,88 @@ AI Assistance
 
 - This enhancement was developed with assistance from Claude Code (Opus 4.1)
 
-   .. _changelog-2.0.0.pre4:
-
+.. _changelog-2.0.0.pre4:
 
 2.0.0.pre4 — 2025-10-20
 =======================
+
+Tagged, but not published to RubyGems. The entries that stood here described
+changes that shipped in 2.0.0.pre3 and are now listed there.
+
+Added
+-----
+
+- ``Otto.on_request_complete`` hook with request timing, and
+  ``Otto.structured_log`` for structured logging of routing, authentication,
+  CSRF and input validation events (#66)
+- ``Otto::Locale::Middleware`` for locale detection (#61)
+- ``strategy_name`` on ``StrategyResult``, the name the strategy was registered
+  under (#68)
+- ``Otto::Privacy::GeoResolver`` reads country headers from CloudFront, Fastly,
+  Akamai and Azure Front Door besides Cloudflare, and accepts a
+  ``custom_resolver`` (#70)
+
 Changed
 -------
-- Authentication moved from middleware to RouteAuthWrapper at handler level (executes after routing)
-- RouteAuthWrapper now wraps all routes and provides session persistence, security headers, strategy caching, and pattern matching (exact, prefix, fallback)
-- env['otto.strategy_result'] now guaranteed present on all routes (authenticated or anonymous)
-- Renamed MiddlewareStack#build_app to #wrap (reflects per-request wrapping vs one-time initialization)
+
+- **BREAKING**: ``StrategyResult`` has a ``strategy_name`` member, so code that
+  builds one must pass it (#68)
+- **BREAKING**: Privacy env keys moved from ``otto.*`` to ``otto.privacy.*``:
+  ``masked_ip``, ``hashed_ip`` and ``geo_country`` keep their names, and
+  ``otto.redacted_fingerprint`` is ``otto.privacy.fingerprint`` (#61)
+- With IP privacy enabled, ``HTTP_USER_AGENT`` and ``HTTP_REFERER`` in env are
+  replaced with anonymized values: no version numbers, no query string (#69)
+- An unknown country is ``**`` instead of ``XX`` (#69)
 
 Removed
 -------
+
+- ``env['otto.user']`` and ``env['otto.user_context']``. Read
+  ``env['otto.strategy_result']`` instead (#61)
+
+.. _changelog-2.0.0.pre3:
+
+2.0.0.pre3 — 2025-10-15
+=======================
+
+Added
+-----
+
+- IP privacy, on by default. ``IPPrivacyMiddleware`` replaces ``REMOTE_ADDR``
+  with a masked address (the last octet of IPv4, the last 80 bits of IPv6)
+  before other middleware runs. Private and localhost addresses are not masked
+  unless configured. ``disable_ip_privacy!`` turns it off (#59)
+- ``env`` keys and request helpers for the masked IP, a hash of the IP under a
+  daily-rotating key, the country and a redacted fingerprint (#59)
+
+Changed
+-------
+
+- Authentication moved from middleware to RouteAuthWrapper at handler level (executes after routing) (#56)
+- RouteAuthWrapper now wraps all routes and provides session persistence, security headers, strategy caching, and pattern matching (exact, prefix, fallback)
+- env['otto.strategy_result'] now guaranteed present on all routes (authenticated or anonymous)
+- Renamed MiddlewareStack#build_app to #wrap (reflects per-request wrapping vs one-time initialization)
+- Configuration is deep-frozen at the first request. Changing it afterwards raises ``FrozenError`` (#57)
+- ``FailureResult`` is renamed ``AuthFailure``
+- ``concurrent-ruby`` and ``ipaddr`` are runtime dependencies (#59)
+
+Removed
+-------
+
 - AuthenticationMiddleware (executed before routing)
 - enable_authentication! (RouteAuthWrapper handles auth automatically)
 - Defensive nil fallback from LogicClassHandler (no longer needed)
 
 Fixed
 -----
+
 - Session persistence: env['rack.session'] now references same object as strategy_result.session
 - Security headers included on all auth failure responses (401/302)
 - Anonymous routes now receive StrategyResult with IP metadata
 
 Documentation
 -------------
+
 - Updated CLAUDE.md with RouteAuthWrapper architecture
 - Updated env_keys.rb to document strategy_result guarantee
 - Added tests for anonymous route handling

@@ -170,3 +170,8 @@ jobs:
 
       - name: Build and push gem to RubyGems
         uses: rubygems/release-gem@7f9650160c1a4e7989fdc9855807bdbd421d8b6b # v1.4.1
+        with:
+          # Do not wait for the RubyGems indexes after the push. The wait tool
+          # (rubygems-await 0.5.4) failed the v2.13.1 run after the gem was
+          # already published. Check https://rubygems.org/gems/otto instead.
+          await-release: "false"

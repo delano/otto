@@ -18,7 +18,7 @@ Gem::Specification.new do |spec|
   spec.homepage      = 'https://github.com/delano/otto'
   spec.require_paths = ['lib']
 
-  spec.required_ruby_version = ['>= 3.2', '< 4.1']
+  spec.required_ruby_version = ['>= 3.2', '< 4.2']
 
   spec.add_dependency 'concurrent-ruby', '~> 1.3', '< 2.0'
 

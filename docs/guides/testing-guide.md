@@ -6,7 +6,7 @@ specs for implementation-level details.
 
 ## Prerequisites and commands
 
-Otto supports Ruby `>= 3.2, < 4.1`. From an Otto source checkout, enable the
+Otto supports Ruby `>= 3.2, < 4.2`. From an Otto source checkout, enable the
 optional development and test groups before installing dependencies:
 
 ```sh

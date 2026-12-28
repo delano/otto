@@ -14,7 +14,7 @@ This example demonstrates a basic Otto application with a single route that acce
 
 ### Prerequisites
 
-Run this example from an Otto source checkout with Ruby 3.2 through 4.0 and Bundler. `rackup` is a development dependency in the root `Gemfile`, so enable that optional group before installing the bundle.
+Run this example from an Otto source checkout with Ruby 3.2 through 4.1 and Bundler. `rackup` is a development dependency in the root `Gemfile`, so enable that optional group before installing the bundle.
 
 ```sh
 git clone https://github.com/delano/otto.git

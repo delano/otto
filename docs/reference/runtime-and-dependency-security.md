@@ -15,7 +15,7 @@ project can provide security maintenance for the interpreter.
 | --- | --- | --- |
 | 3.2 | Retained as a compatibility target for now, despite upstream end of life | Blocking, with locked and freshly resolved dependencies |
 | 3.3–3.4 | Supported compatibility targets | Blocking, with locked and freshly resolved dependencies |
-| 3.5–4.0 | Accepted by the gem's Ruby version range, but compatibility remains provisional | Experimental and non-blocking, with locked and freshly resolved dependencies |
+| 3.5–4.1 | Accepted by the gem's Ruby version range, but compatibility remains provisional | Experimental and non-blocking, with locked and freshly resolved dependencies |
 
 Ruby 3.2 reached upstream end of life on April 1, 2026. It receives no
 interpreter security maintenance. Otto's continued compatibility testing cannot

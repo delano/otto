@@ -38,7 +38,8 @@ jobs:
         # the same release, the reason 2.0.2 exists.
         include:
           # Ruby 3.2 is EOL upstream but remains a blocking compatibility
-          # target. Ruby 3.5 and 4.0 remain provisional, non-blocking targets.
+          # target. Ruby 3.5, 4.0 and 4.1 remain provisional, non-blocking
+          # targets.
           # See docs/reference/runtime-and-dependency-security.md.
           - ruby: "3.2"
             experimental: false
@@ -55,6 +56,9 @@ jobs:
           - ruby: "4.0"
             experimental: true
             lockfile: "locked"
+          - ruby: "4.1"
+            experimental: true
+            lockfile: "locked"
           - ruby: "3.2"
             experimental: false
             lockfile: "unlocked"
@@ -68,6 +72,9 @@ jobs:
             experimental: true
             lockfile: "unlocked"
           - ruby: "4.0"
+            experimental: true
+            lockfile: "unlocked"
+          - ruby: "4.1"
             experimental: true
             lockfile: "unlocked"
 

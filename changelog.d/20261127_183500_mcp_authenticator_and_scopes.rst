@@ -34,7 +34,8 @@ Added
 - With ``resource_uri:`` set, Otto refuses a token whose context does not
   list that URI in its audience, and serves the OAuth protected resource
   metadata document (RFC 9728) at ``/.well-known/oauth-protected-resource``
-  followed by the endpoint path. ``Otto::MCP::Server#protected_resource_metadata``
+  followed by the path of ``resource_uri:``, the URL the
+  ``WWW-Authenticate`` challenge names. ``Otto::MCP::Server#protected_resource_metadata``
   returns the document for an application that serves it elsewhere.
   ``scopes_supported:`` sets the scopes named in the document and in the
   ``401`` challenge.

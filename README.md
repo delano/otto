@@ -8,7 +8,7 @@ Otto apps have three files: a rackup file, a Ruby class, and a routes file. The 
 
 ## Quick start
 
-Requirements: Ruby `>= 3.2, < 4.1` and Rack `>= 3.1, < 4.0`. Ruby 3.2
+Requirements: Ruby `>= 3.2, < 4.2` and Rack `>= 3.1, < 4.0`. Ruby 3.2
 remains compatibility-tested after upstream end of life, but receives no
 interpreter security maintenance. See the [runtime and dependency security
 policy](docs/reference/runtime-and-dependency-security.md) for support tiers and

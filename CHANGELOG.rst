@@ -7,6 +7,18 @@ The format is based on `Keep a Changelog <https://keepachangelog.com/en/1.1.0/>`
 
    <!--scriv-insert-here-->
 
+.. _changelog-2.13.1:
+
+2.13.1 — 2026-12-28
+===================
+
+Changed
+-------
+
+- Otto now installs on Ruby 4.1: ``required_ruby_version`` is ``>= 3.2, < 4.2``.
+  Like Ruby 3.5 and 4.0, Ruby 4.1 is a provisional target that CI tests without
+  blocking a release. Otto's code is unchanged from 2.13.0.
+
 .. _changelog-2.13.0:
 
 2.13.0 — 2026-11-01

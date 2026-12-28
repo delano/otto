@@ -135,7 +135,7 @@ rspec:experimental:
     BUNDLE_FORCE_RUBY_PLATFORM: "true"
   parallel:
     matrix:
-      - RUBY: ["3.5-rc", "4.0"]
+      - RUBY: ["3.5-rc", "4.0", "4.1"]
         LOCKFILE: ["locked", "unlocked"]
 
 # ---------------------------------------------------------------------------

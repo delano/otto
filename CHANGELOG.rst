@@ -1733,6 +1733,15 @@ Added
 - Added ``#authorization_failure`` helper to ``AuthStrategy`` base class for consistent error signaling across strategy implementations.
 - Extracted ``#strategy_auth_method`` private helper to handle anonymous strategy classes (common in tests) that have a nil ``#name``.
 
+.. _changelog-2.1.1:
+
+2.1.1 — 2026-05-26
+==================
+
+Tagged, but not published to RubyGems. Otto's code is unchanged from 2.1.0.
+
+- The release workflow is pinned to Ruby 3.3. (#135)
+
 .. _changelog-2.1.0:
 
 2.1.0 — 2026-05-27
@@ -1948,6 +1957,8 @@ AI Assistance
 2.0.0.pre6
 ==========
 
+Never tagged or published. These changes first shipped in 2.0.0.pre7.
+
 Changed
 -------
 
@@ -1972,6 +1983,8 @@ AI Assistance
 
 2.0.0.pre5 — 2025-10-21
 =======================
+
+Never tagged or published. These changes first shipped in 2.0.0.pre7.
 
 Added
 -----

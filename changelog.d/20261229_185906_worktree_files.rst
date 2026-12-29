@@ -1,0 +1,11 @@
+Fixed
+-----
+
+- Use Git's tracked files when building Otto from linked worktrees and
+  checkouts with a separate Git directory. Repeated builds no longer pick
+  up previous gems. Resolve paths from the gemspec's directory (#326).
+
+AI Assistance
+-------------
+
+- OpenAI Codex assisted with the gemspec fix and packaging tests (#326).

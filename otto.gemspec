@@ -10,11 +10,15 @@ Gem::Specification.new do |spec|
   spec.email         = 'gems@solutious.com'
   spec.authors       = ['Delano Mandelbaum']
   spec.license       = 'MIT'
-  spec.files         = if File.directory?('.git') && system('git --version > /dev/null 2>&1')
-                         `git ls-files -z`.split("\x0").reject { |f| f.match(%r{^(test|spec|features)/}) }
+  spec.files         = if File.exist?(File.join(__dir__, '.git')) &&
+                          system('git', '--version', out: File::NULL, err: File::NULL)
+                         listed = IO.popen(%w[git ls-files -z], chdir: __dir__, &:read)
+                         raise "git ls-files failed in #{__dir__}" unless Process.last_status.success?
+
+                         listed.split("\0")
                        else
-                         Dir['**/*'].select { |f| File.file?(f) }.reject { |f| f.match(%r{^(test|spec|features)/}) }
-                       end
+                         Dir.glob('**/*', base: __dir__).select { |path| File.file?(File.join(__dir__, path)) }
+                       end.grep_v(%r{\A(?:test|spec|features)/})
   spec.homepage      = 'https://github.com/delano/otto'
   spec.require_paths = ['lib']
 

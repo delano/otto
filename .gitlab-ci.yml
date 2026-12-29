@@ -23,12 +23,17 @@ stages:
   - deploy
 
 variables:
+  # Which runners take the jobs: `light` is our own. A fork cannot use them, so
+  # set a CI/CD variable RUNNER_LIGHT to `saas-linux-small-amd64` there to run
+  # its pipelines on GitLab's hosted runners.
+  RUNNER_LIGHT: light
   RUBY: "3.4"
   BUNDLE_PATH: vendor/bundle
   BUNDLE_JOBS: "4"
   BUNDLE_RETRY: "3"
 
 default:
+  tags: [$RUNNER_LIGHT]
   image: ruby:$RUBY
   interruptible: true
 
